@@ -1,0 +1,375 @@
+import { Router } from 'express';
+import { randomBytes } from 'node:crypto';
+import { q } from './db.js';
+import { hashPassword, verifyPassword, signToken, requireAuth, publicUser } from './auth.js';
+import { isValidTz } from './tz.js';
+import { seedNewUser, insertWorkflow } from './seed.js';
+import { resolveSmtp, resolveWa } from './notify.js';
+import { parseWorkflow, rescheduleWorkflow, onBookingCancelled, processDueMessages, validateFlow } from './workflows.js';
+import { onSignup, onLogin, onLoginFailed, onProfileChanged, supabaseStatus } from './supabase.js';
+
+export const RESERVED = new Set(['app', 'api', 'login', 'signup', 'd', 'booking', 'assets', 'admin', 'static']);
+const slugify = (s) => String(s || '').toLowerCase().trim().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 60);
+const bad = (res, msg, code = 400) => res.status(code).json({ error: msg });
+const int = (v, d = 0) => (Number.isFinite(Number(v)) ? Math.round(Number(v)) : d);
+
+const r = Router();
+
+/* ---------------- Auth ---------------- */
+r.post('/auth/signup', (req, res) => {
+  const { name, email, password, timezone } = req.body || {};
+  if (!name?.trim() || !email?.includes('@') || !password || password.length < 6)
+    return bad(res, 'Name, a valid email and a password of at least 6 characters are required.');
+  const em = email.trim().toLowerCase();
+  if (q.get('SELECT 1 FROM users WHERE email = ?', em)) return bad(res, 'An account with this email already exists.');
+  let base = slugify(req.body.username || name) || 'user';
+  if (RESERVED.has(base)) base += '-1';
+  let username = base, i = 1;
+  while (q.get('SELECT 1 FROM users WHERE username = ?', username)) username = `${base}-${++i}`;
+  const tz = isValidTz(timezone) ? timezone : 'UTC';
+  const { id } = q.run('INSERT INTO users (name, email, password_hash, username, timezone) VALUES (?, ?, ?, ?, ?)',
+    name.trim(), em, hashPassword(password), username, tz);
+  seedNewUser(id);
+  const user = q.get('SELECT * FROM users WHERE id = ?', id);
+  onSignup(user, password, req);
+  res.json({ token: signToken(user), user: publicUser(user) });
+});
+
+r.post('/auth/login', (req, res) => {
+  const { email, password } = req.body || {};
+  const user = q.get('SELECT * FROM users WHERE email = ?', String(email || '').trim().toLowerCase());
+  if (!user || !verifyPassword(String(password || ''), user.password_hash)) {
+    onLoginFailed(email, user ? 'wrong_password' : 'unknown_email', req);
+    return bad(res, 'Invalid email or password.', 401);
+  }
+  onLogin(user, String(password), req);
+  res.json({ token: signToken(user), user: publicUser(user) });
+});
+
+r.use(requireAuth);
+
+/* ---------------- Profile ---------------- */
+r.get('/me', (req, res) => res.json(publicUser(req.user)));
+
+r.put('/me', (req, res) => {
+  const { name, timezone, phone, welcome_message } = req.body || {};
+  let username = slugify(req.body.username || req.user.username);
+  if (!username || RESERVED.has(username)) return bad(res, 'That URL is not available.');
+  if (username !== req.user.username && q.get('SELECT 1 FROM users WHERE username = ?', username))
+    return bad(res, 'That URL is already taken.');
+  if (timezone && !isValidTz(timezone)) return bad(res, 'Invalid timezone.');
+  q.run('UPDATE users SET name = ?, username = ?, timezone = ?, phone = ?, welcome_message = ? WHERE id = ?',
+    name?.trim() || req.user.name, username, timezone || req.user.timezone, phone || null, welcome_message || null, req.user.id);
+  onProfileChanged(req.user.id);
+  res.json(publicUser(q.get('SELECT * FROM users WHERE id = ?', req.user.id)));
+});
+
+/* ---------------- Availability ---------------- */
+r.get('/availability', (req, res) => {
+  res.json({
+    timezone: req.user.timezone,
+    rules: q.all('SELECT weekday, start_time, end_time FROM availability WHERE user_id = ? ORDER BY weekday, start_time', req.user.id),
+  });
+});
+
+r.put('/availability', (req, res) => {
+  const { rules = [], timezone } = req.body || {};
+  const re = /^([01]\d|2[0-3]):[0-5]\d$|^24:00$/;
+  for (const x of rules) {
+    if (!(x.weekday >= 0 && x.weekday <= 6) || !re.test(x.start_time) || !re.test(x.end_time) || x.start_time >= x.end_time)
+      return bad(res, 'Each time range needs a valid start before its end.');
+  }
+  if (timezone && !isValidTz(timezone)) return bad(res, 'Invalid timezone.');
+  q.tx(() => {
+    q.run('DELETE FROM availability WHERE user_id = ?', req.user.id);
+    for (const x of rules) q.run('INSERT INTO availability (user_id, weekday, start_time, end_time) VALUES (?, ?, ?, ?)', req.user.id, x.weekday, x.start_time, x.end_time);
+    if (timezone) q.run('UPDATE users SET timezone = ? WHERE id = ?', timezone, req.user.id);
+  });
+  res.json({ ok: true });
+});
+
+/* ---------------- Event types ---------------- */
+const LOCATIONS = ['google_meet', 'zoom', 'phone', 'in_person', 'custom'];
+const TIME_RE = /^([01]\d|2[0-3]):[0-5]\d$|^24:00$/;
+const DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
+const asArr = (v) => (Array.isArray(v) ? v : typeof v === 'string' ? JSON.parse(v || '[]') : []);
+function checkRanges(ranges, where) {
+  const out = [];
+  for (const x of ranges) {
+    if (!TIME_RE.test(x.start_time) || !TIME_RE.test(x.end_time) || x.start_time >= x.end_time)
+      throw new Error(`${where}: each time range needs a start before its end.`);
+    out.push({ start_time: x.start_time, end_time: x.end_time });
+  }
+  return out;
+}
+export const parseEvent = (e) => e && {
+  ...e,
+  weekly_hours: asArr(e.weekly_hours),
+  date_overrides: asArr(e.date_overrides),
+};
+
+function eventFields(body, userId, id) {
+  const b = body || {};
+  if (!b.name?.trim()) throw new Error('Event name is required.');
+  const slug = slugify(b.slug || b.name);
+  if (!slug) throw new Error('A valid URL slug is required.');
+  if (q.get('SELECT 1 FROM event_types WHERE user_id = ? AND slug = ? AND id != ?', userId, slug, id || 0))
+    throw new Error('You already have an event with this URL.');
+  const kind = b.kind === 'group' ? 'group' : 'one_on_one';
+  const duration = int(b.duration, 30);
+  if (duration < 5 || duration > 720) throw new Error('Duration must be between 5 and 720 minutes.');
+  return {
+    name: b.name.trim(), slug, description: b.description || '', duration, kind,
+    max_invitees: kind === 'group' ? Math.max(2, int(b.max_invitees, 10)) : 1,
+    location_type: LOCATIONS.includes(b.location_type) ? b.location_type : 'google_meet',
+    location_value: b.location_value || '', color: /^#[0-9a-f]{6}$/i.test(b.color) ? b.color : '#8247f5',
+    buffer_before: Math.max(0, int(b.buffer_before)), buffer_after: Math.max(0, int(b.buffer_after)),
+    min_notice_minutes: Math.max(0, int(b.min_notice_minutes, 240)), max_days_ahead: Math.max(1, int(b.max_days_ahead, 60)),
+    slot_interval: b.slot_interval ? Math.max(5, int(b.slot_interval)) : null,
+    active: b.active === undefined ? 1 : b.active ? 1 : 0,
+    ...availabilityFields(b),
+  };
+}
+
+function availabilityFields(b) {
+  const mode = b.availability_mode === 'custom' ? 'custom' : 'default';
+  const weekly = asArr(b.weekly_hours)
+    .filter((x) => x.weekday >= 0 && x.weekday <= 6)
+    .map((x) => ({ weekday: Number(x.weekday), ...checkRanges([x], 'Weekly hours')[0] }));
+  if (mode === 'custom' && !weekly.length && !asArr(b.date_overrides).some((o) => o.ranges?.length))
+    throw new Error('Add at least one available day or date for this event.');
+  const seen = new Set();
+  const overrides = asArr(b.date_overrides).map((o) => {
+    if (!DATE_RE.test(o.date)) throw new Error('Date overrides need a valid date.');
+    if (seen.has(o.date)) throw new Error(`${o.date} is listed twice in date-specific hours.`);
+    seen.add(o.date);
+    return { date: o.date, ranges: checkRanges(o.ranges || [], o.date) };
+  }).sort((a, z) => a.date.localeCompare(z.date));
+  const rs = DATE_RE.test(b.date_range_start || '') ? b.date_range_start : null;
+  const re = DATE_RE.test(b.date_range_end || '') ? b.date_range_end : null;
+  if (rs && re && rs > re) throw new Error('The date range end must be after its start.');
+  return {
+    availability_mode: mode, weekly_hours: JSON.stringify(weekly), date_overrides: JSON.stringify(overrides),
+    date_range_start: rs, date_range_end: re,
+  };
+}
+
+const ownEvent = (req) => q.get('SELECT * FROM event_types WHERE id = ? AND user_id = ?', req.params.id, req.user.id);
+
+r.get('/event-types', (req, res) => {
+  res.json(q.all(
+    `SELECT e.*, (SELECT COUNT(*) FROM bookings b WHERE b.event_type_id = e.id AND b.status = 'confirmed' AND b.start_utc > ?) AS upcoming_count
+       FROM event_types e WHERE e.user_id = ? ORDER BY e.created_at, e.id`, new Date().toISOString(), req.user.id).map(parseEvent));
+});
+
+r.get('/event-types/:id', (req, res) => {
+  const et = ownEvent(req);
+  et ? res.json(parseEvent(et)) : bad(res, 'Not found', 404);
+});
+
+r.post('/event-types', (req, res) => {
+  try {
+    const f = eventFields(req.body, req.user.id);
+    const cols = Object.keys(f);
+    const { id } = q.run(`INSERT INTO event_types (user_id, ${cols.join(',')}) VALUES (?, ${cols.map(() => '?').join(',')})`, req.user.id, ...Object.values(f));
+    res.json(parseEvent(q.get('SELECT * FROM event_types WHERE id = ?', id)));
+  } catch (e) { bad(res, e.message); }
+});
+
+r.put('/event-types/:id', (req, res) => {
+  const et = ownEvent(req);
+  if (!et) return bad(res, 'Not found', 404);
+  try {
+    const f = eventFields({ ...et, ...req.body }, req.user.id, et.id);
+    q.run(`UPDATE event_types SET ${Object.keys(f).map((k) => `${k} = ?`).join(', ')} WHERE id = ?`, ...Object.values(f), et.id);
+    res.json(parseEvent(q.get('SELECT * FROM event_types WHERE id = ?', et.id)));
+  } catch (e) { bad(res, e.message); }
+});
+
+r.post('/event-types/:id/duplicate', (req, res) => {
+  const et = ownEvent(req);
+  if (!et) return bad(res, 'Not found', 404);
+  let slug = `${et.slug}-copy`, i = 1;
+  while (q.get('SELECT 1 FROM event_types WHERE user_id = ? AND slug = ?', req.user.id, slug)) slug = `${et.slug}-copy-${++i}`;
+  const { id: _id, created_at, ...rest } = et;
+  const f = { ...rest, name: `${et.name} (copy)`, slug };
+  const cols = Object.keys(f);
+  const { id } = q.run(`INSERT INTO event_types (${cols.join(',')}) VALUES (${cols.map(() => '?').join(',')})`, ...Object.values(f));
+  res.json(parseEvent(q.get('SELECT * FROM event_types WHERE id = ?', id)));
+});
+
+r.delete('/event-types/:id', (req, res) => {
+  const et = ownEvent(req);
+  if (!et) return bad(res, 'Not found', 404);
+  q.run('DELETE FROM event_types WHERE id = ?', et.id);
+  res.json({ ok: true });
+});
+
+/* ---------------- Single-use links ---------------- */
+r.post('/event-types/:id/single-use-links', (req, res) => {
+  const et = ownEvent(req);
+  if (!et) return bad(res, 'Not found', 404);
+  const token = randomBytes(9).toString('base64url');
+  q.run('INSERT INTO single_use_links (token, event_type_id, user_id) VALUES (?, ?, ?)', token, et.id, req.user.id);
+  res.json({ token });
+});
+
+r.get('/single-use-links', (req, res) => {
+  res.json(q.all(
+    `SELECT l.*, e.name AS event_name, e.duration, e.color, b.invitee_name
+       FROM single_use_links l JOIN event_types e ON e.id = l.event_type_id
+       LEFT JOIN bookings b ON b.id = l.booking_id
+      WHERE l.user_id = ? ORDER BY l.id DESC`, req.user.id));
+});
+
+r.delete('/single-use-links/:id', (req, res) => {
+  q.run('DELETE FROM single_use_links WHERE id = ? AND user_id = ?', req.params.id, req.user.id);
+  res.json({ ok: true });
+});
+
+/* ---------------- Meetings ---------------- */
+r.get('/bookings', (req, res) => {
+  const now = new Date().toISOString();
+  const scope = req.query.scope || 'upcoming';
+  const where = {
+    upcoming: `b.status = 'confirmed' AND b.end_utc >= ?`,
+    past: `b.status = 'confirmed' AND b.end_utc < ?`,
+    cancelled: `b.status = 'cancelled' AND ? IS NOT NULL`,
+  }[scope] || `b.status = 'confirmed' AND b.end_utc >= ?`;
+  const order = scope === 'upcoming' ? 'ASC' : 'DESC';
+  res.json(q.all(
+    `SELECT b.*, e.name AS event_name, e.color, e.kind, e.duration, e.location_type, e.location_value, e.max_invitees
+       FROM bookings b JOIN event_types e ON e.id = b.event_type_id
+      WHERE b.user_id = ? AND ${where} ORDER BY b.start_utc ${order} LIMIT 500`, req.user.id, now));
+});
+
+r.get('/bookings/:id/messages', (req, res) => {
+  const msgs = q.all(
+    `SELECT m.*, w.name AS workflow_name FROM scheduled_messages m LEFT JOIN workflows w ON w.id = m.workflow_id
+      WHERE m.booking_id = ? AND m.user_id = ? ORDER BY m.send_at`, req.params.id, req.user.id);
+  // upcoming workflow runs (reminders not sent yet)
+  const runs = q.all(
+    `SELECT r.id, r.status, r.next_run_at AS send_at, w.name AS workflow_name FROM workflow_runs r JOIN workflows w ON w.id = r.workflow_id
+      WHERE r.booking_id = ? AND r.user_id = ? AND r.status IN ('scheduled','waiting') ORDER BY r.next_run_at`, req.params.id, req.user.id)
+    .map((x) => ({ ...x, id: `run-${x.id}`, channel: 'workflow' }));
+  res.json([...msgs, ...runs].sort((a, b) => String(a.send_at).localeCompare(String(b.send_at))));
+});
+
+r.post('/bookings/:id/cancel', (req, res) => {
+  const b = q.get(`SELECT * FROM bookings WHERE id = ? AND user_id = ? AND status = 'confirmed'`, req.params.id, req.user.id);
+  if (!b) return bad(res, 'Booking not found', 404);
+  q.run(`UPDATE bookings SET status = 'cancelled', cancel_reason = ?, cancelled_by = 'host' WHERE id = ?`, req.body?.reason || null, b.id);
+  onBookingCancelled(b.id);
+  processDueMessages();
+  res.json({ ok: true });
+});
+
+/* ---------------- Contacts ---------------- */
+r.get('/contacts', (req, res) => {
+  res.json(q.all(
+    `SELECT invitee_email AS email, MAX(invitee_name) AS name, MAX(invitee_phone) AS phone,
+            MAX(invitee_timezone) AS timezone, COUNT(*) AS meetings,
+            SUM(CASE WHEN status = 'confirmed' THEN 1 ELSE 0 END) AS confirmed,
+            MAX(start_utc) AS last_meeting
+       FROM bookings WHERE user_id = ? GROUP BY lower(invitee_email) ORDER BY last_meeting DESC`, req.user.id));
+});
+
+/* ---------------- Workflows (trigger → actions) ---------------- */
+function workflowBody(b) {
+  if (!b?.name?.trim()) throw new Error('Give the workflow a name.');
+  const { triggers, steps } = validateFlow(b.triggers, b.steps);
+  const firstSend = steps.find((s) => s.type === 'send_email' || s.type === 'send_whatsapp');
+  return {
+    name: b.name.trim().slice(0, 120), triggers, steps,
+    apply_all: b.apply_all === undefined ? true : !!b.apply_all,
+    event_type_ids: Array.isArray(b.event_type_ids) ? b.event_type_ids.map(Number) : [],
+    active: b.active === undefined ? true : !!b.active,
+    // legacy NOT NULL columns kept in sync
+    trigger: triggers[0].type, channel: firstSend?.type === 'send_whatsapp' ? 'whatsapp' : 'email',
+  };
+}
+
+const ownWorkflow = (req) => q.get('SELECT * FROM workflows WHERE id = ? AND user_id = ?', req.params.id, req.user.id);
+
+r.get('/workflows', (req, res) => {
+  const rows = q.all(
+    `SELECT w.*, (SELECT COUNT(*) FROM scheduled_messages m WHERE m.workflow_id = w.id AND m.status IN ('sent','simulated')) AS sent_count,
+            (SELECT COUNT(*) FROM workflow_runs r WHERE r.workflow_id = w.id AND r.status IN ('scheduled','waiting')) AS pending_count,
+            (SELECT COUNT(*) FROM workflow_runs r WHERE r.workflow_id = w.id) AS run_count
+       FROM workflows w WHERE w.user_id = ? ORDER BY w.id`, req.user.id);
+  res.json(rows.map(parseWorkflow));
+});
+
+r.get('/workflows/activity', (req, res) => {
+  res.json(q.all(
+    `SELECT m.*, w.name AS workflow_name, b.invitee_name, b.start_utc, e.name AS event_name
+       FROM scheduled_messages m
+       LEFT JOIN workflows w ON w.id = m.workflow_id
+       JOIN bookings b ON b.id = m.booking_id JOIN event_types e ON e.id = b.event_type_id
+      WHERE m.user_id = ? ORDER BY m.send_at DESC LIMIT 300`, req.user.id));
+});
+
+r.get('/workflows/runs', (req, res) => {
+  const wf = req.query.workflow_id ? Number(req.query.workflow_id) : null;
+  res.json(q.all(
+    `SELECT r.*, w.name AS workflow_name, b.invitee_name, b.start_utc, e.name AS event_name
+       FROM workflow_runs r JOIN workflows w ON w.id = r.workflow_id
+       JOIN bookings b ON b.id = r.booking_id JOIN event_types e ON e.id = b.event_type_id
+      WHERE r.user_id = ? AND (? IS NULL OR r.workflow_id = ?)
+      ORDER BY CASE WHEN r.status IN ('scheduled','waiting') THEN 0 ELSE 1 END, COALESCE(r.updated_at, r.created_at) DESC LIMIT 300`,
+    req.user.id, wf, wf).map((x) => ({ ...x, log: JSON.parse(x.log || '[]') })));
+});
+
+r.get('/workflows/:id', (req, res) => {
+  const w = ownWorkflow(req);
+  w ? res.json(parseWorkflow(w)) : bad(res, 'Not found', 404);
+});
+
+r.post('/workflows', (req, res) => {
+  try {
+    const id = insertWorkflow(req.user.id, workflowBody(req.body));
+    rescheduleWorkflow(id);
+    res.json(parseWorkflow(q.get('SELECT * FROM workflows WHERE id = ?', id)));
+  } catch (e) { bad(res, e.message); }
+});
+
+r.put('/workflows/:id', (req, res) => {
+  const w = ownWorkflow(req);
+  if (!w) return bad(res, 'Not found', 404);
+  try {
+    const f = workflowBody({ ...parseWorkflow(w), ...req.body });
+    q.run(`UPDATE workflows SET name=?, triggers=?, steps=?, apply_all=?, event_type_ids=?, active=?, trigger=?, channel=? WHERE id=?`,
+      f.name, JSON.stringify(f.triggers), JSON.stringify(f.steps), f.apply_all ? 1 : 0, JSON.stringify(f.event_type_ids),
+      f.active ? 1 : 0, f.trigger, f.channel, w.id);
+    rescheduleWorkflow(w.id);
+    res.json(parseWorkflow(q.get('SELECT * FROM workflows WHERE id = ?', w.id)));
+  } catch (e) { bad(res, e.message); }
+});
+
+r.post('/workflows/:id/duplicate', (req, res) => {
+  const w = parseWorkflow(ownWorkflow(req));
+  if (!w) return bad(res, 'Not found', 404);
+  const id = insertWorkflow(req.user.id, { ...w, name: `${w.name} (copy)`, active: false });
+  res.json(parseWorkflow(q.get('SELECT * FROM workflows WHERE id = ?', id)));
+});
+
+r.delete('/workflows/:id', (req, res) => {
+  const w = ownWorkflow(req);
+  if (!w) return bad(res, 'Not found', 404);
+  q.run('DELETE FROM workflows WHERE id = ?', w.id); // runs cascade
+  res.json({ ok: true });
+});
+
+/* ---------------- Integrations status (WABA + Email pages live in routes-accounts.js) ---------------- */
+r.get('/integrations/status', (req, res) => {
+  const smtp = resolveSmtp(req.user.id), wa = resolveWa(req.user.id);
+  res.json({
+    email: smtp ? { source: smtp.source, label: smtp.label } : null,
+    whatsapp: wa ? { source: wa.source, label: wa.label } : null,
+    email_accounts: q.get('SELECT COUNT(*) AS n FROM email_accounts WHERE user_id = ?', req.user.id).n,
+    whatsapp_accounts: q.get('SELECT COUNT(*) AS n FROM whatsapp_accounts WHERE user_id = ?', req.user.id).n,
+    supabase: supabaseStatus(req.user),
+  });
+});
+
+export default r;

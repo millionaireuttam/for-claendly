@@ -1,0 +1,19 @@
+# dependencies and build output
+node_modules/
+client/node_modules/
+client/dist/
+
+# private: database (accounts, bookings, email/WhatsApp credentials), backups, logs
+data/
+*.db
+*.db-wal
+*.db-shm
+*.log
+
+# secrets
+.env
+.env.*
+!.env.example
+
+# local tool settings
+.claude/settings.local.json
