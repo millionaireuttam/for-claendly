@@ -14,6 +14,7 @@ import Integrations from './pages/Integrations.jsx';
 import Account from './pages/Account.jsx';
 import WhatsApp from './pages/WhatsApp.jsx';
 import Email from './pages/Email.jsx';
+import Payments from './pages/Payments.jsx';
 import Landing from './public/Landing.jsx';
 import BookingPage from './public/BookingPage.jsx';
 import CancelBooking from './public/CancelBooking.jsx';
@@ -68,12 +69,14 @@ export default function App() {
           <Route path="/app/workflows/:id" element={<Protected><WorkflowBuilder /></Protected>} />
           <Route path="/app/whatsapp" element={<Protected><WhatsApp /></Protected>} />
           <Route path="/app/email" element={<Protected><Email /></Protected>} />
+          <Route path="/app/payments" element={<Protected><Payments /></Protected>} />
           <Route path="/app/integrations" element={<Protected><Integrations /></Protected>} />
           <Route path="/app/account" element={<Protected><Account /></Protected>} />
-          <Route path="/d/:token" element={<BookingPage singleUse />} />
+          <Route path="/d/:token" element={<BookingPage key="single-use" singleUse />} />
           <Route path="/booking/:token" element={<CancelBooking />} />
+          <Route path="/booking/:token/reschedule" element={<BookingPage key="reschedule" reschedule />} />
           <Route path="/:username" element={<Landing />} />
-          <Route path="/:username/:slug" element={<BookingPage />} />
+          <Route path="/:username/:slug" element={<BookingPage key="public" />} />
         </Routes>
         {toast && <div className="toast">{toast}</div>}
       </ToastCtx.Provider>

@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState } from 'react';
 import { useParams, Link } from 'react-router-dom';
-import { Clock, MapPin, Users, ChevronLeft, ChevronRight, ArrowLeft, Check, CalendarDays, Globe } from 'lucide-react';
+import { Clock, MapPin, Users, ChevronLeft, ChevronRight, ArrowLeft, Check, CalendarDays, Globe, RefreshCcw } from 'lucide-react';
 import { api, browserTz, fmt, ALL_TIMEZONES } from '../api.js';
 
 const dateKey = (d, tz) => new Intl.DateTimeFormat('en-CA', { timeZone: tz, year: 'numeric', month: '2-digit', day: '2-digit' }).format(new Date(d));
@@ -20,7 +20,7 @@ export function EventInfo({ host, event, children }) {
   );
 }
 
-export default function BookingPage({ singleUse }) {
+export default function BookingPage({ singleUse, reschedule }) {
   const { username, slug, token } = useParams();
   const [data, setData] = useState(null);
   const [err, setErr] = useState('');
@@ -36,16 +36,22 @@ export default function BookingPage({ singleUse }) {
   const [formErr, setFormErr] = useState('');
   const [booked, setBooked] = useState(null);
 
-  useEffect(() => {
-    api(singleUse ? `/public/s/${token}` : `/public/u/${username}/${slug}`).then(setData).catch((e) => setErr(e.message));
-  }, [username, slug, token, singleUse]);
+  const loadData = () =>
+    api(reschedule ? `/public/booking/${token}` : singleUse ? `/public/s/${token}` : `/public/u/${username}/${slug}`)
+      .then((d) => { setData(d); if (d.booking?.invitee_timezone) setTz(d.booking.invitee_timezone); })
+      .catch((e) => setErr(e.message));
+  useEffect(() => { loadData(); }, [username, slug, token, singleUse, reschedule]);
 
   const loadSlots = () => {
     if (!data) return;
     const from = new Date(Date.UTC(month.y, month.m, 1) - 14 * 3600000);
     const to = new Date(Date.UTC(month.y, month.m + 1, 1) + 14 * 3600000);
     setSlots(null);
-    api(`/public/event/${data.event.id}/slots?from=${from.toISOString()}&to=${to.toISOString()}`).then(setSlots).catch(() => setSlots([]));
+    const moving = reschedule ? `&reschedule=${encodeURIComponent(token)}` : '';
+    api(`/public/event/${data.event.id}/slots?from=${from.toISOString()}&to=${to.toISOString()}${moving}`)
+      // when rescheduling, the meeting's current time is not a choice
+      .then((list) => setSlots(reschedule ? list.filter((s) => s.start !== data.booking.start_utc) : list))
+      .catch(() => setSlots([]));
   };
   useEffect(loadSlots, [data, month]);
 
@@ -65,8 +71,22 @@ export default function BookingPage({ singleUse }) {
   }, [slots]);
 
   if (err) return <div className="public-wrap"><div className="landing empty"><CalendarDays /><h2>{err}</h2></div></div>;
-  if (!data) return <div className="public-wrap" />;
-  const { host, event } = data;
+  if (!data || (reschedule && !data.booking)) return <div className="public-wrap" />;
+  const { host, event, booking } = data;
+  const long = (d) => fmt(d, tz, { weekday: 'long', month: 'long', day: 'numeric', year: 'numeric', hour: 'numeric', minute: '2-digit' });
+
+  if (reschedule && !booking.can_reschedule && step !== 'done') {
+    return (
+      <div className="public-wrap">
+        <div className="landing empty">
+          <CalendarDays />
+          <h2>{booking.status === 'cancelled' ? 'This meeting was cancelled' : 'This meeting can no longer be rescheduled'}</h2>
+          <p className="muted">{booking.status === 'cancelled' ? 'Book a new time instead.' : 'It has already started or finished.'}</p>
+          <Link to={`/${host.username}/${event.slug}`} className="btn btn-primary">Schedule a new time</Link>
+        </div>
+      </div>
+    );
+  }
 
   const first = new Date(month.y, month.m, 1);
   const daysInMonth = new Date(month.y, month.m + 1, 0).getDate();
@@ -80,7 +100,9 @@ export default function BookingPage({ singleUse }) {
     e.preventDefault();
     setFormErr(''); setBusy(true);
     try {
-      const r = await api(`/public/event/${event.id}/book`, { method: 'POST', body: { ...form, start: slot.start, timezone: tz, token } });
+      const r = reschedule
+        ? await api(`/public/booking/${token}/reschedule`, { method: 'POST', body: { start: slot.start, reason: form.notes } })
+        : await api(`/public/event/${event.id}/book`, { method: 'POST', body: { ...form, start: slot.start, timezone: tz, token } });
       setBooked(r);
       setStep('done');
     } catch (e) {
@@ -96,16 +118,24 @@ export default function BookingPage({ singleUse }) {
       <div className="public-wrap">
         <div className="landing confirm-box">
           <div className="check"><Check size={28} /></div>
-          <h2>You are scheduled</h2>
-          <p className="muted">A confirmation has been sent to {form.email}.</p>
+          <h2>{reschedule ? 'Your meeting has been rescheduled' : 'You are scheduled'}</h2>
+          <p className="muted">{reschedule ? `${host.name} has been notified about the new time.` : `A confirmation has been sent to ${form.email}.`}</p>
           <div className="panel panel-pad" style={{ textAlign: 'left', maxWidth: 440, margin: '20px auto' }}>
             <h3 style={{ marginBottom: 12 }}>{event.name}</h3>
             <div className="info-line"><Users /> {host.name}</div>
             <div className="info-line"><CalendarDays /> {when}</div>
+            {reschedule && <div className="info-line"><RefreshCcw /> <span>was <s>{long(booked.previous_start_utc)}</s></span></div>}
             <div className="info-line"><Globe /> {tz}</div>
             <div className="info-line"><MapPin /> {event.location_label}</div>
           </div>
-          <Link to={`/booking/${booked.cancel_token}`} className="small">Need to cancel?</Link>
+          <div className="small" style={{ display: 'flex', gap: 18, justifyContent: 'center' }}>
+            {reschedule ? (
+              <a href="#" onClick={(e) => { e.preventDefault(); setStep('pick'); setSlot(null); setDay(null); setForm({ ...form, notes: '' }); loadData(); }}>Pick another time</a>
+            ) : (
+              <Link to={`/booking/${booked.cancel_token}/reschedule`}>Need to reschedule?</Link>
+            )}
+            <Link to={`/booking/${reschedule ? token : booked.cancel_token}`}>Need to cancel?</Link>
+          </div>
         </div>
       </div>
     );
@@ -117,8 +147,16 @@ export default function BookingPage({ singleUse }) {
         <EventInfo host={host} event={event}>
           {step === 'form' ? (
             <button className="icon-btn" style={{ border: '1px solid var(--border-soft)', marginBottom: 16 }} onClick={() => setStep('pick')}><ArrowLeft size={18} /></button>
+          ) : reschedule ? (
+            <Link to={`/booking/${token}`} className="icon-btn" style={{ border: '1px solid var(--border-soft)', marginBottom: 16 }}><ArrowLeft size={18} /></Link>
           ) : !singleUse && (
             <Link to={`/${host.username}`} className="icon-btn" style={{ border: '1px solid var(--border-soft)', marginBottom: 16 }}><ArrowLeft size={18} /></Link>
+          )}
+          {reschedule && step === 'pick' && (
+            <div className="resched-current">
+              <div className="label">Current time</div>
+              <s>{long(booking.start_utc)}</s>
+            </div>
           )}
           {step === 'form' && (
             <>
@@ -131,7 +169,7 @@ export default function BookingPage({ singleUse }) {
         <div className="booking-main">
           {step === 'pick' ? (
             <>
-              <h2>Select a Date & Time</h2>
+              <h2>{reschedule ? 'Pick a new Date & Time' : 'Select a Date & Time'}</h2>
               <div className="picker">
                 <div className="calendar">
                   <div className="cal-head">
@@ -176,6 +214,18 @@ export default function BookingPage({ singleUse }) {
                 )}
               </div>
             </>
+          ) : reschedule ? (
+            <form onSubmit={submit} style={{ maxWidth: 460 }}>
+              <h2>Confirm new time</h2>
+              {formErr && <div className="error-box">{formErr}</div>}
+              <p className="muted">Hi {booking.invitee_name}, your {event.name} with {host.name} will move to:</p>
+              <div className="panel panel-pad" style={{ marginBottom: 18 }}>
+                <div className="info-line" style={{ color: 'var(--text)' }}><CalendarDays /> {when}</div>
+                <div className="info-line"><RefreshCcw /> <span>was <s>{long(booking.start_utc)}</s></span></div>
+              </div>
+              <div className="field"><label className="label">Reason for rescheduling (optional)</label><textarea className="textarea" value={form.notes} onChange={(e) => setForm({ ...form, notes: e.target.value })} /></div>
+              <button className="btn btn-primary" style={{ padding: '12px 24px' }} disabled={busy}>{busy ? 'Rescheduling…' : 'Reschedule Event'}</button>
+            </form>
           ) : (
             <form onSubmit={submit} style={{ maxWidth: 460 }}>
               <h2>Enter Details</h2>

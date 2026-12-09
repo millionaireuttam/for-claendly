@@ -12,49 +12,49 @@ const bad = (res, msg, code = 400) => res.status(code).json({ error: msg });
 const mask = (s) => (s ? `••••••••${String(s).slice(-4)}` : '');
 const isMasked = (v) => typeof v === 'string' && v.startsWith('••••');
 
-function ensureDefault(table, userId) {
-  if (!q.get(`SELECT 1 FROM ${table} WHERE user_id = ? AND is_default = 1`, userId)) {
-    const first = q.get(`SELECT id FROM ${table} WHERE user_id = ? ORDER BY id LIMIT 1`, userId);
-    if (first) q.run(`UPDATE ${table} SET is_default = 1 WHERE id = ?`, first.id);
+async function ensureDefault(table, userId) {
+  if (!(await q.get(`SELECT 1 FROM ${table} WHERE user_id = ? AND is_default = 1`, userId))) {
+    const first = await q.get(`SELECT id FROM ${table} WHERE user_id = ? ORDER BY id LIMIT 1`, userId);
+    if (first) await q.run(`UPDATE ${table} SET is_default = 1 WHERE id = ?`, first.id);
   }
 }
 
-function setDefault(table, userId, id) {
-  q.tx(() => {
-    q.run(`UPDATE ${table} SET is_default = 0 WHERE user_id = ?`, userId);
-    q.run(`UPDATE ${table} SET is_default = 1 WHERE id = ? AND user_id = ?`, id, userId);
+async function setDefault(table, userId, id) {
+  await q.tx(async () => {
+    await q.run(`UPDATE ${table} SET is_default = 0 WHERE user_id = ?`, userId);
+    await q.run(`UPDATE ${table} SET is_default = 1 WHERE id = ? AND user_id = ?`, id, userId);
   });
 }
 
 /* ============================ WhatsApp (WABA) ============================ */
 
-const waOut = (a) => ({
+const waOut = async (a) => ({
   id: a.id, label: a.label, phone_number_id: a.phone_number_id, waba_id: a.waba_id || '', api_version: a.api_version,
   access_token: mask(a.access_token), display_phone: a.display_phone, verified_name: a.verified_name,
   quality_rating: a.quality_rating, source: a.source, status: a.status, status_message: a.status_message, is_default: !!a.is_default,
   templates: JSON.parse(a.templates_json || '[]'), templates_synced_at: a.templates_synced_at, created_at: a.created_at,
-  workflows: q.get('SELECT COUNT(*) AS n FROM workflows WHERE wa_account_id = ?', a.id).n,
+  workflows: (await q.get('SELECT COUNT(*) AS n FROM workflows WHERE wa_account_id = ?', a.id)).n,
 });
-const ownWa = (req) => q.get('SELECT * FROM whatsapp_accounts WHERE id = ? AND user_id = ?', req.params.id, req.user.id);
+const ownWa = async (req) => q.get('SELECT * FROM whatsapp_accounts WHERE id = ? AND user_id = ?', req.params.id, req.user.id);
 
 /** Verify the number and (if WABA ID present) pull templates; store results on the row. */
 async function refreshWa(id) {
-  const a = q.get('SELECT * FROM whatsapp_accounts WHERE id = ?', id);
+  const a = await q.get('SELECT * FROM whatsapp_accounts WHERE id = ?', id);
   const wa = waAccountToWa(a);
   try {
     const info = await fetchPhoneInfo(wa);
-    q.run(`UPDATE whatsapp_accounts SET status='connected', status_message=NULL, display_phone=?, verified_name=?, quality_rating=? WHERE id=?`,
+    await q.run(`UPDATE whatsapp_accounts SET status='connected', status_message=NULL, display_phone=?, verified_name=?, quality_rating=? WHERE id=?`,
       info.display_phone_number || null, info.verified_name || null, info.quality_rating || null, id);
   } catch (e) {
-    q.run(`UPDATE whatsapp_accounts SET status='error', status_message=? WHERE id=?`, e.message, id);
+    await q.run(`UPDATE whatsapp_accounts SET status='error', status_message=? WHERE id=?`, e.message, id);
     return;
   }
   if (a.waba_id) {
     try {
       const templates = await fetchTemplates(wa);
-      q.run(`UPDATE whatsapp_accounts SET templates_json=?, templates_synced_at=? WHERE id=?`, JSON.stringify(templates), new Date().toISOString(), id);
+      await q.run(`UPDATE whatsapp_accounts SET templates_json=?, templates_synced_at=? WHERE id=?`, JSON.stringify(templates), new Date().toISOString(), id);
     } catch (e) {
-      q.run(`UPDATE whatsapp_accounts SET status_message=? WHERE id=?`, `Connected, but templates could not be loaded: ${e.message}`, id);
+      await q.run(`UPDATE whatsapp_accounts SET status_message=? WHERE id=?`, `Connected, but templates could not be loaded: ${e.message}`, id);
     }
   }
 }
@@ -74,47 +74,47 @@ function waFields(b, cur = {}) {
   return f;
 }
 
-r.get('/whatsapp-accounts', (req, res) => {
-  res.json(q.all('SELECT * FROM whatsapp_accounts WHERE user_id = ? ORDER BY is_default DESC, id', req.user.id).map(waOut));
+r.get('/whatsapp-accounts', async (req, res) => {
+  res.json(await Promise.all((await q.all('SELECT * FROM whatsapp_accounts WHERE user_id = ? ORDER BY is_default DESC, id', req.user.id)).map(waOut)));
 });
 
 r.post('/whatsapp-accounts', async (req, res) => {
   let f;
   try { f = waFields(req.body || {}); } catch (e) { return bad(res, e.message); }
-  const { id } = q.run(
+  const { id } = await q.run(
     `INSERT INTO whatsapp_accounts (user_id, label, phone_number_id, waba_id, access_token, api_version) VALUES (?, ?, ?, ?, ?, ?)`,
     req.user.id, f.label, f.phone_number_id, f.waba_id, f.access_token, f.api_version);
-  ensureDefault('whatsapp_accounts', req.user.id);
+  await ensureDefault('whatsapp_accounts', req.user.id);
   await refreshWa(id);
-  res.json(waOut(q.get('SELECT * FROM whatsapp_accounts WHERE id = ?', id)));
+  res.json(await waOut(await q.get('SELECT * FROM whatsapp_accounts WHERE id = ?', id)));
 });
 
 r.put('/whatsapp-accounts/:id', async (req, res) => {
-  const cur = ownWa(req);
+  const cur = await ownWa(req);
   if (!cur) return bad(res, 'Not found', 404);
   let f;
   try { f = waFields(req.body || {}, cur); } catch (e) { return bad(res, e.message); }
-  q.run(`UPDATE whatsapp_accounts SET label=?, phone_number_id=?, waba_id=?, access_token=?, api_version=?, status='unverified' WHERE id=?`,
+  await q.run(`UPDATE whatsapp_accounts SET label=?, phone_number_id=?, waba_id=?, access_token=?, api_version=?, status='unverified' WHERE id=?`,
     f.label, f.phone_number_id, f.waba_id, f.access_token, f.api_version, cur.id);
   await refreshWa(cur.id);
-  res.json(waOut(q.get('SELECT * FROM whatsapp_accounts WHERE id = ?', cur.id)));
+  res.json(await waOut(await q.get('SELECT * FROM whatsapp_accounts WHERE id = ?', cur.id)));
 });
 
 r.post('/whatsapp-accounts/:id/refresh', async (req, res) => {
-  const cur = ownWa(req);
+  const cur = await ownWa(req);
   if (!cur) return bad(res, 'Not found', 404);
   await refreshWa(cur.id);
-  res.json(waOut(q.get('SELECT * FROM whatsapp_accounts WHERE id = ?', cur.id)));
+  res.json(await waOut(await q.get('SELECT * FROM whatsapp_accounts WHERE id = ?', cur.id)));
 });
 
-r.post('/whatsapp-accounts/:id/default', (req, res) => {
-  if (!ownWa(req)) return bad(res, 'Not found', 404);
-  setDefault('whatsapp_accounts', req.user.id, req.params.id);
+r.post('/whatsapp-accounts/:id/default', async (req, res) => {
+  if (!(await ownWa(req))) return bad(res, 'Not found', 404);
+  await setDefault('whatsapp_accounts', req.user.id, req.params.id);
   res.json({ ok: true });
 });
 
 r.post('/whatsapp-accounts/:id/test', async (req, res) => {
-  const cur = ownWa(req);
+  const cur = await ownWa(req);
   if (!cur) return bad(res, 'Not found', 404);
   const { to, template = 'hello_world', lang = 'en_US', params = [] } = req.body || {};
   if ((to || '').replace(/\D/g, '').length < 8) return bad(res, 'Enter the recipient number with country code.');
@@ -124,24 +124,24 @@ r.post('/whatsapp-accounts/:id/test', async (req, res) => {
   } catch (e) { bad(res, e.message); }
 });
 
-r.delete('/whatsapp-accounts/:id', (req, res) => {
-  const cur = ownWa(req);
+r.delete('/whatsapp-accounts/:id', async (req, res) => {
+  const cur = await ownWa(req);
   if (!cur) return bad(res, 'Not found', 404);
-  q.run('UPDATE workflows SET wa_account_id = NULL WHERE wa_account_id = ?', cur.id);
-  q.run('DELETE FROM whatsapp_accounts WHERE id = ?', cur.id);
-  ensureDefault('whatsapp_accounts', req.user.id);
+  await q.run('UPDATE workflows SET wa_account_id = NULL WHERE wa_account_id = ?', cur.id);
+  await q.run('DELETE FROM whatsapp_accounts WHERE id = ?', cur.id);
+  await ensureDefault('whatsapp_accounts', req.user.id);
   res.json({ ok: true });
 });
 
 /* ================================ Email ================================ */
 
-const emailOut = (a) => ({
+const emailOut = async (a) => ({
   id: a.id, label: a.label, provider: a.provider, host: a.host, port: a.port, secure: !!a.secure, username: a.username,
   password: mask(a.password), from_name: a.from_name || '', from_email: a.from_email, reply_to: a.reply_to || '',
   status: a.status, status_message: a.status_message, is_default: !!a.is_default, created_at: a.created_at,
-  workflows: q.get('SELECT COUNT(*) AS n FROM workflows WHERE email_account_id = ?', a.id).n,
+  workflows: (await q.get('SELECT COUNT(*) AS n FROM workflows WHERE email_account_id = ?', a.id)).n,
 });
-const ownEmail = (req) => q.get('SELECT * FROM email_accounts WHERE id = ? AND user_id = ?', req.params.id, req.user.id);
+const ownEmail = async (req) => q.get('SELECT * FROM email_accounts WHERE id = ? AND user_id = ?', req.params.id, req.user.id);
 const PROVIDERS = ['zoho_mail', 'zeptomail', 'gmail', 'outlook', 'custom'];
 
 function emailFields(b, cur = {}) {
@@ -165,54 +165,54 @@ function emailFields(b, cur = {}) {
 }
 
 async function verifyEmail(id) {
-  const a = q.get('SELECT * FROM email_accounts WHERE id = ?', id);
+  const a = await q.get('SELECT * FROM email_accounts WHERE id = ?', id);
   try {
     await verifySmtp(emailAccountToSmtp(a));
-    q.run(`UPDATE email_accounts SET status='connected', status_message=NULL WHERE id=?`, id);
+    await q.run(`UPDATE email_accounts SET status='connected', status_message=NULL WHERE id=?`, id);
   } catch (e) {
-    q.run(`UPDATE email_accounts SET status='error', status_message=? WHERE id=?`, e.message, id);
+    await q.run(`UPDATE email_accounts SET status='error', status_message=? WHERE id=?`, e.message, id);
   }
 }
 
-r.get('/email-accounts', (req, res) => {
-  res.json(q.all('SELECT * FROM email_accounts WHERE user_id = ? ORDER BY is_default DESC, id', req.user.id).map(emailOut));
+r.get('/email-accounts', async (req, res) => {
+  res.json(await Promise.all((await q.all('SELECT * FROM email_accounts WHERE user_id = ? ORDER BY is_default DESC, id', req.user.id)).map(emailOut)));
 });
 
 r.post('/email-accounts', async (req, res) => {
   let f;
   try { f = emailFields(req.body || {}); } catch (e) { return bad(res, e.message); }
   const cols = Object.keys(f);
-  const { id } = q.run(`INSERT INTO email_accounts (user_id, ${cols.join(',')}) VALUES (?, ${cols.map(() => '?').join(',')})`, req.user.id, ...Object.values(f));
-  ensureDefault('email_accounts', req.user.id);
+  const { id } = await q.run(`INSERT INTO email_accounts (user_id, ${cols.join(',')}) VALUES (?, ${cols.map(() => '?').join(',')})`, req.user.id, ...Object.values(f));
+  await ensureDefault('email_accounts', req.user.id);
   await verifyEmail(id);
-  res.json(emailOut(q.get('SELECT * FROM email_accounts WHERE id = ?', id)));
+  res.json(await emailOut(await q.get('SELECT * FROM email_accounts WHERE id = ?', id)));
 });
 
 r.put('/email-accounts/:id', async (req, res) => {
-  const cur = ownEmail(req);
+  const cur = await ownEmail(req);
   if (!cur) return bad(res, 'Not found', 404);
   let f;
   try { f = emailFields(req.body || {}, cur); } catch (e) { return bad(res, e.message); }
-  q.run(`UPDATE email_accounts SET ${Object.keys(f).map((k) => `${k} = ?`).join(', ')}, status='unverified' WHERE id = ?`, ...Object.values(f), cur.id);
+  await q.run(`UPDATE email_accounts SET ${Object.keys(f).map((k) => `${k} = ?`).join(', ')}, status='unverified' WHERE id = ?`, ...Object.values(f), cur.id);
   await verifyEmail(cur.id);
-  res.json(emailOut(q.get('SELECT * FROM email_accounts WHERE id = ?', cur.id)));
+  res.json(await emailOut(await q.get('SELECT * FROM email_accounts WHERE id = ?', cur.id)));
 });
 
 r.post('/email-accounts/:id/verify', async (req, res) => {
-  const cur = ownEmail(req);
+  const cur = await ownEmail(req);
   if (!cur) return bad(res, 'Not found', 404);
   await verifyEmail(cur.id);
-  res.json(emailOut(q.get('SELECT * FROM email_accounts WHERE id = ?', cur.id)));
+  res.json(await emailOut(await q.get('SELECT * FROM email_accounts WHERE id = ?', cur.id)));
 });
 
-r.post('/email-accounts/:id/default', (req, res) => {
-  if (!ownEmail(req)) return bad(res, 'Not found', 404);
-  setDefault('email_accounts', req.user.id, req.params.id);
+r.post('/email-accounts/:id/default', async (req, res) => {
+  if (!(await ownEmail(req))) return bad(res, 'Not found', 404);
+  await setDefault('email_accounts', req.user.id, req.params.id);
   res.json({ ok: true });
 });
 
 r.post('/email-accounts/:id/test', async (req, res) => {
-  const cur = ownEmail(req);
+  const cur = await ownEmail(req);
   if (!cur) return bad(res, 'Not found', 404);
   const to = req.body?.to || req.user.email;
   try {
@@ -225,12 +225,12 @@ r.post('/email-accounts/:id/test', async (req, res) => {
   } catch (e) { bad(res, e.message); }
 });
 
-r.delete('/email-accounts/:id', (req, res) => {
-  const cur = ownEmail(req);
+r.delete('/email-accounts/:id', async (req, res) => {
+  const cur = await ownEmail(req);
   if (!cur) return bad(res, 'Not found', 404);
-  q.run('UPDATE workflows SET email_account_id = NULL WHERE email_account_id = ?', cur.id);
-  q.run('DELETE FROM email_accounts WHERE id = ?', cur.id);
-  ensureDefault('email_accounts', req.user.id);
+  await q.run('UPDATE workflows SET email_account_id = NULL WHERE email_account_id = ?', cur.id);
+  await q.run('DELETE FROM email_accounts WHERE id = ?', cur.id);
+  await ensureDefault('email_accounts', req.user.id);
   res.json({ ok: true });
 });
 

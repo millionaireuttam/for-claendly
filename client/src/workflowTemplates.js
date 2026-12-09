@@ -1,9 +1,10 @@
-import { CalendarCheck, CalendarX, Clock, History, MessageCircle, Mail, Timer, CalendarClock, Filter, Webhook } from 'lucide-react';
+import { CalendarCheck, CalendarX, CalendarSync, MessageCircle, Mail, Timer, CalendarClock, History, AlarmClock, Filter, Webhook } from 'lucide-react';
 
 /* ----------------------------- variables ----------------------------- */
 export const VARIABLES = [
   'invitee_name', 'invitee_first_name', 'invitee_email', 'invitee_phone', 'event_name', 'event_date', 'event_time',
-  'event_end_time', 'event_duration', 'timezone', 'location', 'host_name', 'host_email', 'notes', 'cancel_link', 'booking_page',
+  'event_end_time', 'event_duration', 'timezone', 'location', 'host_name', 'host_email', 'notes', 'cancel_link', 'reschedule_link',
+  'previous_event_date', 'previous_event_time', 'booking_page',
 ];
 
 export const SAMPLE_VARS = {
@@ -11,6 +12,7 @@ export const SAMPLE_VARS = {
   event_name: 'Onboarding Call', event_date: 'Monday, December 7, 2026', event_time: '10:00 AM', event_end_time: '10:30 AM',
   event_duration: '30 min', timezone: 'Asia/Kolkata', location: 'Google Meet: https://meet.google.com/abc-defg-hij',
   host_name: 'Bill Max', host_email: 'bill@example.com', notes: 'Looking forward to it', cancel_link: 'https://slotly.app/booking/abc123',
+  reschedule_link: 'https://slotly.app/booking/abc123/reschedule', previous_event_date: 'Friday, December 4, 2026', previous_event_time: '3:00 PM',
   booking_page: 'https://slotly.app/bill/onboarding-call',
 };
 
@@ -26,13 +28,78 @@ export const fmtDuration = (min) => {
 const plural = (n, unit) => `${n} ${Number(n) === 1 ? unit.replace(/s$/, '') : unit}`;
 const RECIPIENT = { invitee: 'invitee', host: 'host (you)', custom: 'custom' };
 
+/** "09:30" -> "9:30 AM" */
+export const time12 = (t) => {
+  const [h, m] = String(t || '09:00').split(':').map(Number);
+  return `${h % 12 || 12}:${String(m || 0).padStart(2, '0')} ${h < 12 ? 'AM' : 'PM'}`;
+};
+export const WAIT_DAYS = {
+  meeting_day: 'On the day of the meeting',
+  before_meeting: 'Days before the meeting',
+  after_meeting: 'Days after the meeting',
+  next: 'The next time it is this time',
+  date: 'On a specific date',
+};
+export function waitUntilText(c) {
+  const t = time12(c.time);
+  const n = Number(c.days) || 1;
+  const tz = c.tz === 'host' ? ' (your time)' : " (invitee's time)";
+  switch (c.day) {
+    case 'before_meeting': return `${t}, ${n} day${n > 1 ? 's' : ''} before the meeting${tz}`;
+    case 'after_meeting': return `${t}, ${n} day${n > 1 ? 's' : ''} after the meeting${tz}`;
+    case 'next': return `The next ${t}${tz}`;
+    case 'date': {
+      const d = c.date ? new Date(`${c.date}T12:00:00Z`).toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric', timeZone: 'UTC' }) : 'a date';
+      return `${t} on ${d}${tz}`;
+    }
+    default: return `${t} on the meeting day${tz}`;
+  }
+}
+
 /* ------------------------------ triggers ------------------------------ */
 export const TRIGGERS = {
-  on_booking: { label: 'Event Booked', icon: CalendarCheck, color: '#0f8a4a', describe: () => 'When an event is booked' },
-  before_event: { label: 'Before Event Starts', icon: Clock, color: '#006bff', describe: (t) => `${fmtDuration(t.offset_minutes)} before event starts` },
-  after_event: { label: 'After Event Ends', icon: History, color: '#8247f5', describe: (t) => (t.offset_minutes ? `${fmtDuration(t.offset_minutes)} after event ends` : 'When event ends') },
-  on_cancel: { label: 'Event Cancelled', icon: CalendarX, color: '#c8102e', describe: () => 'When an event is cancelled' },
+  on_booking: {
+    label: 'Event Booked', icon: CalendarCheck, color: '#0f8a4a', verb: 'is booked',
+    help: 'Someone books a meeting with you',
+    info: 'Starts the moment a meeting is booked. To send a reminder before the meeting, add a "Wait Until" step (e.g. 24 hours before event starts).',
+  },
+  on_cancel: {
+    label: 'Meeting Cancelled', icon: CalendarX, color: '#c8102e', verb: 'is cancelled',
+    help: 'You or the invitee cancel a meeting',
+    info: 'Starts when you or the invitee cancel. Unfinished runs of your other workflows for that meeting (like reminders) stop automatically.',
+  },
+  on_reschedule: {
+    label: 'Meeting Rescheduled', icon: CalendarSync, color: '#7c3aed', verb: 'is rescheduled',
+    help: 'A meeting is moved to a new time',
+    info: 'Starts when you or the invitee move a meeting to a new time. Use {{previous_event_date}} and {{previous_event_time}} for the old time. Waiting reminders in your other workflows move to the new time automatically.',
+  },
 };
+// names for runs created by the old trigger types (shown in activity lists)
+export const TRIGGER_NAMES = {
+  ...Object.fromEntries(Object.entries(TRIGGERS).map(([k, t]) => [k, t.label])),
+  before_event: 'Before Event Starts', after_event: 'After Event Ends',
+};
+export const newTrigger = (type) => ({ type, all_events: false, event_type_ids: [] });
+
+/** "All event types" / "Onboarding Call" / "Onboarding Call +2" / null when nothing is chosen yet. */
+export function triggerEvents(t, events = []) {
+  if (t.all_events) return 'All event types';
+  const ids = t.event_type_ids || [];
+  if (!ids.length) return null;
+  const names = ids.map((id) => events.find((e) => e.id === id)?.name).filter(Boolean);
+  if (!names.length) return `${ids.length} event type${ids.length > 1 ? 's' : ''}`;
+  return names.length > 1 ? `${names[0]} +${names.length - 1}` : names[0];
+}
+
+export function describeTrigger(t, events = []) {
+  const m = TRIGGERS[t.type];
+  if (!m) return TRIGGER_NAMES[t.type] || t.type;
+  if (!triggerEvents(t, events)) return `When a meeting ${m.verb} — choose which event`;
+  if (t.all_events) return `When any meeting ${m.verb}`;
+  const names = t.event_type_ids.map((id) => events.find((e) => e.id === id)?.name).filter(Boolean);
+  const list = names.length <= 3 ? names.join(', ').replace(/, ([^,]*)$/, ' or $1') : `${names.slice(0, 2).join(', ')} or ${names.length - 2} more`;
+  return `When ${list || triggerEvents(t, events)} ${m.verb}`;
+}
 
 /* ------------------------------- actions ------------------------------- */
 export const ACTIONS = {
@@ -54,11 +121,23 @@ export const ACTIONS = {
     summary: (c) => plural(c.amount, c.unit),
     defaults: () => ({ amount: 20, unit: 'minutes' }),
   },
+  wait_before: {
+    label: 'Before Event', group: 'Timing', icon: CalendarClock, color: '#0ea5e9',
+    help: 'Wait until a set time before the meeting starts (e.g. 24 hours before)',
+    summary: (c) => `${Number(c.amount) ? plural(c.amount, c.unit) : 'Right'} before the event ${c.anchor === 'event_end' ? 'ends' : 'starts'}`,
+    defaults: () => ({ amount: 24, unit: 'hours', anchor: 'event_start', if_passed: 'stop' }),
+  },
+  wait_after: {
+    label: 'After Event', group: 'Timing', icon: History, color: '#14b8a6',
+    help: 'Wait until a set time after the meeting ends (e.g. 1 hour after)',
+    summary: (c) => (Number(c.amount) ? `${plural(c.amount, c.unit)} after the event ${c.anchor === 'event_start' ? 'starts' : 'ends'}` : `Right after the event ${c.anchor === 'event_start' ? 'starts' : 'ends'}`),
+    defaults: () => ({ amount: 1, unit: 'hours', anchor: 'event_end', if_passed: 'continue' }),
+  },
   wait_until: {
-    label: 'Wait Until', group: 'Timing', icon: CalendarClock, color: '#f59e0b',
-    help: 'Wait until a moment relative to the event (e.g. 1 hour before it starts)',
-    summary: (c) => `${Number(c.amount) ? `${plural(c.amount, c.unit)} ${c.direction}` : 'At'} event ${c.anchor === 'event_end' ? 'end' : 'start'}`,
-    defaults: () => ({ anchor: 'event_start', direction: 'before', amount: 1, unit: 'hours' }),
+    label: 'Wait Until (Time)', group: 'Timing', icon: AlarmClock, color: '#f59e0b',
+    help: 'Pick a clock time, e.g. 9:00 AM on the day of the meeting',
+    summary: (c) => waitUntilText(c),
+    defaults: () => ({ time: '09:00', day: 'meeting_day', days: 1, date: '', tz: 'invitee', if_passed: 'stop' }),
   },
   condition: {
     label: 'Condition (Filter)', group: 'Logic', icon: Filter, color: '#a855f7',
@@ -103,31 +182,44 @@ export const RECIPES = [
   {
     key: 'confirm', title: 'Booking confirmation', desc: 'Email + WhatsApp right after booking', icons: ['send_email', 'send_whatsapp'],
     build: () => ({
-      name: 'Booking confirmation (email + WhatsApp)', triggers: [{ type: 'on_booking', offset_minutes: 0 }],
+      name: 'Booking confirmation (email + WhatsApp)', triggers: [newTrigger('on_booking')],
       steps: [
-        s('send_email', { subject: 'Confirmed: {{event_name}} on {{event_date}}', body: 'Hi {{invitee_first_name}},\n\nYour {{event_name}} with {{host_name}} is confirmed.\n\nWhen: {{event_date}} at {{event_time}} ({{timezone}})\nWhere: {{location}}\n\nNeed to cancel? {{cancel_link}}' }),
+        s('send_email', { subject: 'Confirmed: {{event_name}} on {{event_date}}', body: 'Hi {{invitee_first_name}},\n\nYour {{event_name}} with {{host_name}} is confirmed.\n\nWhen: {{event_date}} at {{event_time}} ({{timezone}})\nWhere: {{location}}\n\nNeed to reschedule? {{reschedule_link}}\nNeed to cancel? {{cancel_link}}' }),
         s('condition', { field: 'invitee_phone', operator: 'exists' }),
         s('send_whatsapp', { template_name: 'booking_confirmation', params: ['{{invitee_first_name}}', '{{event_name}}', '{{event_date}}', '{{event_time}}'] }),
       ],
     }),
   },
   {
-    key: 'reminders', title: 'Reminder sequence', desc: 'Email 24h before, WhatsApp 1h before', icons: ['send_email', 'wait_until', 'send_whatsapp'],
+    key: 'reminders', title: 'Reminder sequence', desc: 'Email 24h before, WhatsApp 1h before', icons: ['wait_before', 'send_email', 'send_whatsapp'],
     build: () => ({
-      name: 'Reminder sequence', triggers: [{ type: 'before_event', offset_minutes: 1440 }],
+      name: 'Reminder sequence', triggers: [{ ...newTrigger('on_booking'), apply_to_existing: true }],
       steps: [
+        s('wait_before', { anchor: 'event_start', amount: 24, unit: 'hours', if_passed: 'stop' }),
         s('send_email', { subject: 'Reminder: {{event_name}} tomorrow at {{event_time}}', body: 'Hi {{invitee_first_name}},\n\nA friendly reminder about {{event_name}} with {{host_name}}.\n\nWhen: {{event_date}} at {{event_time}} ({{timezone}})\nWhere: {{location}}' }),
-        s('wait_until', { anchor: 'event_start', direction: 'before', amount: 1, unit: 'hours' }),
+        s('wait_before', { anchor: 'event_start', amount: 1, unit: 'hours', if_passed: 'stop' }),
+        s('condition', { field: 'invitee_phone', operator: 'exists' }),
         s('send_whatsapp', { template_name: 'appointment_reminder', params: ['{{invitee_first_name}}', '{{event_name}}', '{{event_date}}', '{{event_time}}'] }),
       ],
     }),
   },
   {
-    key: 'followup', title: 'Post-session follow-up', desc: 'Thank-you email, then WhatsApp next day', icons: ['delay', 'send_email', 'send_whatsapp'],
+    key: 'morning', title: 'Morning-of reminder', desc: 'WhatsApp at 9:00 AM on the meeting day', icons: ['wait_until', 'send_whatsapp'],
     build: () => ({
-      name: 'Post-session follow-up', triggers: [{ type: 'after_event', offset_minutes: 0 }],
+      name: 'Morning-of reminder', triggers: [{ ...newTrigger('on_booking'), apply_to_existing: true }],
       steps: [
-        s('delay', { amount: 1, unit: 'hours' }),
+        s('wait_until', { time: '09:00', day: 'meeting_day', tz: 'invitee', if_passed: 'stop' }),
+        s('condition', { field: 'invitee_phone', operator: 'exists' }),
+        s('send_whatsapp', { template_name: 'appointment_reminder', params: ['{{invitee_first_name}}', '{{event_name}}', '{{event_date}}', '{{event_time}}'] }),
+      ],
+    }),
+  },
+  {
+    key: 'followup', title: 'Post-session follow-up', desc: 'Thank-you email 1h after, then WhatsApp next day', icons: ['wait_after', 'send_email', 'send_whatsapp'],
+    build: () => ({
+      name: 'Post-session follow-up', triggers: [newTrigger('on_booking')],
+      steps: [
+        s('wait_after', { anchor: 'event_end', amount: 1, unit: 'hours', if_passed: 'continue' }),
         s('send_email', { subject: 'Thanks for joining {{event_name}}', body: 'Hi {{invitee_first_name}},\n\nThanks for your time today! Book your next session: {{booking_page}}\n\nBest,\n{{host_name}}' }),
         s('delay', { amount: 1, unit: 'days' }),
         s('send_whatsapp', { template_name: 'session_followup', params: ['{{invitee_first_name}}', '{{event_name}}', '{{booking_page}}'] }),
@@ -137,7 +229,7 @@ export const RECIPES = [
   {
     key: 'cancel', title: 'Cancellation handling', desc: 'Rebook link to invitee, alert to you', icons: ['send_email', 'send_email'],
     build: () => ({
-      name: 'Cancellation handling', triggers: [{ type: 'on_cancel', offset_minutes: 0 }],
+      name: 'Cancellation handling', triggers: [newTrigger('on_cancel')],
       steps: [
         s('send_email', { subject: 'Your {{event_name}} was cancelled', body: 'Hi {{invitee_first_name}},\n\nYour {{event_name}} on {{event_date}} has been cancelled. Pick a new time here: {{booking_page}}' }),
         s('send_email', { recipient: 'host', subject: 'Cancelled: {{invitee_name}} – {{event_name}}', body: '{{invitee_name}} cancelled {{event_name}} on {{event_date}} at {{event_time}}.' }),
@@ -145,14 +237,22 @@ export const RECIPES = [
     }),
   },
   {
-    key: 'crm', title: 'Send bookings to CRM', desc: 'Webhook to Zapier / Make / your CRM', icons: ['webhook'],
+    key: 'reschedule', title: 'Reschedule notice', desc: 'New time to invitee, heads-up to you', icons: ['send_email', 'send_email'],
     build: () => ({
-      name: 'Send bookings to CRM', triggers: [{ type: 'on_booking', offset_minutes: 0 }, { type: 'on_cancel', offset_minutes: 0 }],
+      name: 'Meeting rescheduled', triggers: [newTrigger('on_reschedule')],
+      steps: [
+        s('send_email', { subject: 'Rescheduled: {{event_name}} is now on {{event_date}}', body: 'Hi {{invitee_first_name}},\n\nYour {{event_name}} with {{host_name}} has moved.\n\nNew time: {{event_date}} at {{event_time}} ({{timezone}})\nPreviously: {{previous_event_date}} at {{previous_event_time}}\nWhere: {{location}}\n\nNeed another time? {{reschedule_link}}' }),
+        s('send_email', { recipient: 'host', subject: 'Rescheduled: {{invitee_name}} – {{event_name}}', body: '{{invitee_name}} moved {{event_name}} from {{previous_event_date}} {{previous_event_time}} to {{event_date}} {{event_time}} ({{timezone}}).' }),
+      ],
+    }),
+  },
+  {
+    key: 'crm', title: 'Send bookings to CRM', desc: 'Webhook on booked, cancelled and rescheduled', icons: ['webhook'],
+    build: () => ({
+      name: 'Send bookings to CRM', triggers: [newTrigger('on_booking'), newTrigger('on_cancel'), newTrigger('on_reschedule')],
       steps: [s('webhook', { url: '' })],
     }),
   },
 ];
 
-export const blankWorkflow = () => ({
-  name: 'Untitled workflow', triggers: [{ type: 'on_booking', offset_minutes: 0 }], steps: [], apply_all: true, event_type_ids: [], active: true,
-});
+export const blankWorkflow = () => ({ name: 'Untitled workflow', triggers: [], steps: [], active: true });

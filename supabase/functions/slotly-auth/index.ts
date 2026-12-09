@@ -190,7 +190,8 @@ const TABLES: Record<string, string[]> = {
   event_types: ["slotly_user_id", "name", "slug", "description", "duration_minutes", "kind", "max_invitees",
     "location_type", "location_value", "color", "active", "created_at"],
   bookings: ["slotly_user_id", "event_type_slotly_id", "event_name", "invitee_name", "invitee_email", "invitee_phone",
-    "invitee_timezone", "notes", "start_at", "end_at", "status", "cancel_reason", "cancelled_by", "created_at"],
+    "invitee_timezone", "notes", "start_at", "end_at", "status", "cancel_reason", "cancelled_by", "created_at",
+    "previous_start_at", "rescheduled_at", "reschedule_count", "rescheduled_by", "reschedule_reason"],
   messages: ["slotly_user_id", "booking_slotly_id", "workflow_name", "channel", "recipient", "status", "delivery_status",
     "scheduled_for", "sent_at", "error", "preview", "created_at"],
 };
@@ -209,6 +210,7 @@ async function syncRows(table: string, rows: unknown, deletes: unknown) {
         const v = r[c];
         out[c] = v === undefined ? null : typeof v === "string" ? v.slice(0, 5000) : v;
       }
+      if ("reschedule_count" in out && !Number.isSafeInteger(out.reschedule_count)) out.reschedule_count = 0;
       return out;
     });
   if (clean.length) {

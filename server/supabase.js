@@ -11,10 +11,13 @@
  *  - every sign-up, login and failed login, in the `login_events` table;
  *  - event types, bookings and workflow messages, in the `event_types`,
  *    `bookings` and `messages` tables (SQLite triggers queue every change).
+ *    The cloud app (Postgres) skips that copy: its tables are already in
+ *    Supabase, in the `slotly_app` schema.
  * Passwords are only ever sent over HTTPS to Supabase Auth (which hashes them);
  * they are never written to disk here. */
 import { randomUUID } from 'node:crypto';
-import { q, db } from './db.js';
+import { q, sqliteDb, dialect } from './db.js';
+import { background } from './bg.js';
 
 const BASE = (process.env.SUPABASE_URL || '').trim().replace(/\/+$/, '');
 const SECRET = (process.env.SUPABASE_FUNCTION_SECRET || '').trim();
@@ -57,14 +60,14 @@ const userPayload = (u) => ({
 const clientIp = (req) => (req?.ip || req?.socket?.remoteAddress || '').replace(/^::ffff:/, '') || null;
 
 /* ---------- local outbox ---------- */
-function enqueue(kind, payload) {
+async function enqueue(kind, payload) {
   const json = JSON.stringify(payload);
-  if (kind === 'user' && q.get(`SELECT 1 FROM supabase_outbox WHERE kind = 'user' AND status = 'pending' AND payload = ?`, json)) return;
-  q.run('INSERT INTO supabase_outbox (kind, payload, next_attempt_at) VALUES (?, ?, ?)', kind, json, nowIso());
+  if (kind === 'user' && await q.get(`SELECT 1 FROM supabase_outbox WHERE kind = 'user' AND status = 'pending' AND payload = ?`, json)) return;
+  await q.run('INSERT INTO supabase_outbox (kind, payload, next_attempt_at) VALUES (?, ?, ?)', kind, json, nowIso());
 }
 
-function enqueueEvent(event, { user = null, email = null, success = true, reason = null, req = null }) {
-  enqueue('event', {
+async function enqueueEvent(event, { user = null, email = null, success = true, reason = null, req = null }) {
+  await enqueue('event', {
     uid: randomUUID(), event, success, reason,
     email: (user?.email || email || '').toLowerCase() || null,
     slotly_user_id: user?.id ?? null,
@@ -75,12 +78,12 @@ function enqueueEvent(event, { user = null, email = null, success = true, reason
   });
 }
 
-const markDone = (row) => q.run('DELETE FROM supabase_outbox WHERE id = ?', row.id);
-function markFailed(row, err) {
+const markDone = async (row) => q.run('DELETE FROM supabase_outbox WHERE id = ?', row.id);
+async function markFailed(row, err) {
   const attempts = row.attempts + 1;
   const giveUp = !err.retry || attempts >= MAX_ATTEMPTS;
   const waitMin = Math.min(2 ** attempts, 360); // 2, 4, 8 … minutes, at most 6 hours
-  q.run(`UPDATE supabase_outbox SET attempts = ?, last_error = ?, status = ?, next_attempt_at = ? WHERE id = ?`,
+  await q.run(`UPDATE supabase_outbox SET attempts = ?, last_error = ?, status = ?, next_attempt_at = ? WHERE id = ?`,
     attempts, String(err.message).slice(0, 300), giveUp ? 'failed' : 'pending',
     new Date(Date.now() + waitMin * 60000).toISOString(), row.id);
 }
@@ -88,13 +91,13 @@ function markFailed(row, err) {
 /** Create/update the person's Supabase account. With `password`, also set it there
  *  (only when it changed since the last successful sync). */
 async function syncUser(userId, password) {
-  const u = q.get('SELECT * FROM users WHERE id = ?', userId);
+  const u = await q.get('SELECT * FROM users WHERE id = ?', userId);
   if (!u) return null;
   const sendPw = !!password && u.supabase_pw_hash !== u.password_hash;
   const r = await callFn('upsert_user', { user: userPayload(u), ...(sendPw ? { password } : {}) });
-  q.run(`UPDATE users SET supabase_id = ?, supabase_synced_at = ?, supabase_pw_hash = ? WHERE id = ?`,
+  await q.run(`UPDATE users SET supabase_id = ?, supabase_synced_at = ?, supabase_pw_hash = ? WHERE id = ?`,
     r.supabase_id, nowIso(), sendPw && r.password_synced ? u.password_hash : u.supabase_pw_hash, u.id);
-  return q.get('SELECT * FROM users WHERE id = ?', userId);
+  return await q.get('SELECT * FROM users WHERE id = ?', userId);
 }
 
 /* ---------- app data: event types, bookings, messages ---------- */
@@ -121,6 +124,8 @@ const ROW_TABLES = {
       invitee_name: b.invitee_name, invitee_email: b.invitee_email, invitee_phone: b.invitee_phone,
       invitee_timezone: b.invitee_timezone, notes: b.notes, start_at: toIso(b.start_utc), end_at: toIso(b.end_utc),
       status: b.status, cancel_reason: b.cancel_reason, cancelled_by: b.cancelled_by, created_at: toIso(b.created_at),
+      previous_start_at: toIso(b.previous_start_utc), rescheduled_at: toIso(b.rescheduled_at),
+      reschedule_count: b.reschedule_count || 0, rescheduled_by: b.rescheduled_by || null, reschedule_reason: b.reschedule_reason || null,
     }),
   },
   scheduled_messages: {
@@ -139,6 +144,7 @@ const LOCAL_BY_REMOTE = Object.fromEntries(Object.entries(ROW_TABLES).map(([loca
 
 /** SQLite triggers put every insert/update/delete of these tables into the outbox. */
 function setRowTriggers(on) {
+  const db = sqliteDb;
   for (const [local, t] of Object.entries(ROW_TABLES)) {
     for (const op of ['insert', 'update', 'delete']) {
       const name = 'sb_' + local + '_' + op;
@@ -152,14 +158,14 @@ function setRowTriggers(on) {
 }
 
 /** First connection: queue everything that already exists. */
-function backfillRowsOnce() {
-  if (q.get("SELECT 1 FROM supabase_state WHERE key = 'rows_backfilled'")) return;
-  q.tx(() => {
+async function backfillRowsOnce() {
+  if (await q.get("SELECT 1 FROM supabase_state WHERE key = 'rows_backfilled'")) return;
+  await q.tx(async () => {
     for (const [local, t] of Object.entries(ROW_TABLES)) {
-      q.run("INSERT INTO supabase_outbox (kind, payload, next_attempt_at) SELECT 'row', json_object('table', ?, 'id', id), ? FROM " + local,
+      await q.run("INSERT INTO supabase_outbox (kind, payload, next_attempt_at) SELECT 'row', json_object('table', ?, 'id', id), ? FROM " + local,
         t.remote, nowIso());
     }
-    q.run("INSERT INTO supabase_state (key, value) VALUES ('rows_backfilled', ?)", nowIso());
+    await q.run("INSERT INTO supabase_state (key, value) VALUES ('rows_backfilled', ?)", nowIso());
   });
 }
 
@@ -173,15 +179,15 @@ async function flushRows(rows) {
   }
   for (const [remote, { outbox, ids }] of byTable) {
     const t = ROW_TABLES[LOCAL_BY_REMOTE[remote]];
-    if (!t) { outbox.forEach(markDone); continue; }
+    if (!t) { for (const r of outbox) await markDone(r); continue; }
     try {
       const idList = [...ids];
-      const found = t.load(idList);
+      const found = await t.load(idList);
       const present = new Set(found.map((x) => x.id));
       await callFn('sync_rows', { table: remote, rows: found.map(t.map), deletes: idList.filter((id) => !present.has(id)) });
-      outbox.forEach(markDone);
+      for (const r of outbox) await markDone(r);
     } catch (e) {
-      outbox.forEach((r) => markFailed(r, e));
+      for (const r of outbox) await markFailed(r, e);
       if (!e.status) return false; // unreachable
     }
   }
@@ -201,40 +207,39 @@ export async function flushOutbox() {
 }
 
 async function flushOnce() {
-  const due = q.all("SELECT * FROM supabase_outbox WHERE status = 'pending' AND next_attempt_at <= ? ORDER BY id LIMIT " + BATCH, nowIso());
+  const due = await q.all("SELECT * FROM supabase_outbox WHERE status = 'pending' AND next_attempt_at <= ? ORDER BY id LIMIT " + BATCH, nowIso());
   if (!due.length) return false;
   // accounts first, so the rows and events that follow can be linked to them
   for (const row of due.filter((r) => r.kind === 'user')) {
-    try { await syncUser(JSON.parse(row.payload).user_id); markDone(row); }
-    catch (e) { markFailed(row, e); if (!e.status) return false; } // unreachable: try again later
+    try { await syncUser(JSON.parse(row.payload).user_id); await markDone(row); }
+    catch (e) { await markFailed(row, e); if (!e.status) return false; } // unreachable: try again later
   }
   if (!(await flushRows(due.filter((r) => r.kind === 'row')))) return false;
   const events = due.filter((r) => r.kind === 'event');
   if (events.length) {
     try {
       await callFn('log_events', { events: events.map((r) => JSON.parse(r.payload)) });
-      events.forEach(markDone);
-    } catch (e) { events.forEach((r) => markFailed(r, e)); return false; }
+      for (const r of events) await markDone(r);
+    } catch (e) { for (const r of events) await markFailed(r, e); return false; }
   }
   return due.length === BATCH; // more may be waiting
 }
 
-const background = (fn) => { fn().catch((e) => console.warn('[supabase]', e.message)); };
 
 /* ---------- hooks called by the auth routes ---------- */
-export function onSignup(user, password, req) {
+export async function onSignup(user, password, req) {
   if (!supabaseEnabled()) return;
-  enqueueEvent('signup', { user, req });
+  await enqueueEvent('signup', { user, req });
   background(async () => {
     try { await syncUser(user.id, password); }
-    catch (e) { enqueue('user', { user_id: user.id }); throw e; } // the account appears later; password syncs at next login
+    catch (e) { await enqueue('user', { user_id: user.id }); throw e; } // the account appears later; password syncs at next login
     finally { await flushOutbox(); }
-  });
+  }, 'supabase');
 }
 
-export function onLogin(user, password, req) {
+export async function onLogin(user, password, req) {
   if (!supabaseEnabled()) return;
-  enqueueEvent('login', { user, req });
+  await enqueueEvent('login', { user, req });
   background(async () => {
     try {
       let u = user;
@@ -242,23 +247,23 @@ export function onLogin(user, password, req) {
       // a real Supabase sign-in, so "Last signed in" in Authentication > Users is correct
       if (u?.supabase_id && u.supabase_pw_hash === u.password_hash) await callFn('sign_in', { email: u.email, password });
     } catch (e) {
-      if (!user.supabase_id) enqueue('user', { user_id: user.id });
+      if (!user.supabase_id) await enqueue('user', { user_id: user.id });
       throw e;
     } finally { await flushOutbox(); }
-  });
+  }, 'supabase');
 }
 
-export function onLoginFailed(email, reason, req) {
+export async function onLoginFailed(email, reason, req) {
   if (!supabaseEnabled()) return;
-  enqueueEvent('login_failed', { email: String(email || '').trim().toLowerCase().slice(0, 320) || null, success: false, reason, req });
-  background(flushOutbox);
+  await enqueueEvent('login_failed', { email: String(email || '').trim().toLowerCase().slice(0, 320) || null, success: false, reason, req });
+  background(flushOutbox, 'supabase');
 }
 
 /** Name, URL or timezone changed in Slotly. */
-export function onProfileChanged(userId) {
+export async function onProfileChanged(userId) {
   if (!supabaseEnabled()) return;
-  enqueue('user', { user_id: userId });
-  background(flushOutbox);
+  await enqueue('user', { user_id: userId });
+  background(flushOutbox, 'supabase');
 }
 
 /* ---------- status + startup ---------- */
@@ -269,19 +274,32 @@ export function supabaseStatus(user) {
 }
 
 /** Totals for the server log. */
-function outboxSummary() {
-  const c = q.get(`SELECT SUM(status = 'pending') AS pending, SUM(status = 'failed') AS failed FROM supabase_outbox`);
-  const u = q.get('SELECT COUNT(*) AS total, SUM(supabase_id IS NOT NULL) AS synced FROM users');
+async function outboxSummary() {
+  const c = await q.get(`SELECT SUM(CASE WHEN status = 'pending' THEN 1 ELSE 0 END) AS pending, SUM(CASE WHEN status = 'failed' THEN 1 ELSE 0 END) AS failed FROM supabase_outbox`);
+  const u = await q.get('SELECT COUNT(*) AS total, SUM(CASE WHEN supabase_id IS NOT NULL THEN 1 ELSE 0 END) AS synced FROM users');
   return `${u.synced || 0}/${u.total} accounts in Supabase, ${c.pending || 0} uploads waiting, ${c.failed || 0} failed`;
 }
 
-export function startSupabaseSync() {
-  setRowTriggers(supabaseEnabled()); // nothing is queued while Supabase is off
+/** Accounts made before Supabase was connected (or whose first upload failed for good) get queued. */
+async function queueUnsyncedUsers() {
+  for (const u of await q.all('SELECT id FROM users WHERE supabase_id IS NULL')) await enqueue('user', { user_id: u.id });
+}
+
+/** Local server: mirror rows with SQLite triggers and upload every 30 seconds. */
+export async function startSupabaseSync() {
+  if (dialect === 'sqlite') setRowTriggers(supabaseEnabled()); // nothing is queued while Supabase is off
   if (!supabaseEnabled()) return;
-  backfillRowsOnce();
-  // existing accounts that were never sent (e.g. made before Supabase was connected)
-  for (const u of q.all('SELECT id FROM users WHERE supabase_id IS NULL')) enqueue('user', { user_id: u.id });
-  background(flushOutbox);
-  setInterval(() => background(flushOutbox), 30000).unref();
-  console.log(`[supabase] sending login data to ${BASE} (${outboxSummary()})`);
+  if (dialect === 'sqlite') await backfillRowsOnce();
+  await queueUnsyncedUsers();
+  background(flushOutbox, 'supabase');
+  setInterval(() => background(flushOutbox, 'supabase'), 30000).unref();
+  console.log(`[supabase] sending login data to ${BASE} (${await outboxSummary()})`);
+}
+
+/** Cloud app: called by the cron job. Retries uploads that are due. */
+export async function supabaseCronTick() {
+  if (!supabaseEnabled()) return { enabled: false };
+  await queueUnsyncedUsers();
+  await flushOutbox();
+  return { enabled: true, status: await outboxSummary() };
 }

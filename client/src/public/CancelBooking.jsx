@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react';
 import { useParams, Link } from 'react-router-dom';
-import { CalendarDays, Globe, Check } from 'lucide-react';
+import { CalendarDays, Globe, Check, RefreshCcw } from 'lucide-react';
 import { api, fmt, browserTz } from '../api.js';
 import { EventInfo } from './BookingPage.jsx';
 
@@ -33,6 +33,9 @@ export default function CancelBooking() {
         <EventInfo host={host} event={event}>
           <div className="info-line" style={{ color: 'var(--text)', order: 10 }}><CalendarDays /> {fmt(booking.start_utc, tz, { weekday: 'long', month: 'long', day: 'numeric', hour: 'numeric', minute: '2-digit' })}</div>
           <div className="info-line"><Globe /> {tz}</div>
+          {booking.previous_start_utc && booking.status === 'confirmed' && (
+            <div className="info-line"><RefreshCcw /> <span>Rescheduled from <s>{fmt(booking.previous_start_utc, tz, { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' })}</s></span></div>
+          )}
         </EventInfo>
         <div className="booking-main">
           {booking.status === 'cancelled' ? (
@@ -47,7 +50,12 @@ export default function CancelBooking() {
               <h2>Cancel event</h2>
               <p className="muted">Hi {booking.invitee_name}, are you sure you want to cancel?</p>
               <div className="field"><label className="label">Reason for canceling (optional)</label><textarea className="textarea" value={reason} onChange={(e) => setReason(e.target.value)} /></div>
-              <button className="btn btn-danger">Cancel event</button>
+              <div style={{ display: 'flex', gap: 10, flexWrap: 'wrap', alignItems: 'center' }}>
+                <button className="btn btn-danger">Cancel event</button>
+                {booking.can_reschedule && (
+                  <Link to={`/booking/${token}/reschedule`} className="btn"><RefreshCcw size={15} /> Reschedule instead</Link>
+                )}
+              </div>
             </form>
           )}
         </div>

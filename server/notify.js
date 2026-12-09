@@ -20,9 +20,9 @@ export const waAccountToWa = (a) => ({
   source: 'account', label: a.label,
 });
 
-export function resolveSmtp(userId, accountId) {
-  const a = (accountId && q.get('SELECT * FROM email_accounts WHERE id = ? AND user_id = ?', accountId, userId))
-    || q.get('SELECT * FROM email_accounts WHERE user_id = ? ORDER BY is_default DESC, id LIMIT 1', userId);
+export async function resolveSmtp(userId, accountId) {
+  const a = (accountId && await q.get('SELECT * FROM email_accounts WHERE id = ? AND user_id = ?', accountId, userId))
+    || await q.get('SELECT * FROM email_accounts WHERE user_id = ? ORDER BY is_default DESC, id LIMIT 1', userId);
   if (a) return emailAccountToSmtp(a);
   const env = process.env;
   if (env.SMTP_HOST) {
@@ -32,9 +32,9 @@ export function resolveSmtp(userId, accountId) {
   return null;
 }
 
-export function resolveWa(userId, accountId) {
-  const a = (accountId && q.get('SELECT * FROM whatsapp_accounts WHERE id = ? AND user_id = ?', accountId, userId))
-    || q.get('SELECT * FROM whatsapp_accounts WHERE user_id = ? ORDER BY is_default DESC, id LIMIT 1', userId);
+export async function resolveWa(userId, accountId) {
+  const a = (accountId && await q.get('SELECT * FROM whatsapp_accounts WHERE id = ? AND user_id = ?', accountId, userId))
+    || await q.get('SELECT * FROM whatsapp_accounts WHERE user_id = ? ORDER BY is_default DESC, id LIMIT 1', userId);
   if (a) return waAccountToWa(a);
   const env = process.env;
   if (env.WA_PHONE_NUMBER_ID && env.WA_ACCESS_TOKEN) {

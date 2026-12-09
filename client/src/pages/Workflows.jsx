@@ -3,7 +3,7 @@ import { Link, useNavigate } from 'react-router-dom';
 import { Mail, MessageCircle, Plus, Trash2, Workflow as WfIcon, Activity, Copy, Zap, ChevronRight, ChevronDown } from 'lucide-react';
 import { api, fmt } from '../api.js';
 import { useAuth, useToast } from '../App.jsx';
-import { RECIPES, ACTIONS, TRIGGERS } from '../workflowTemplates.js';
+import { RECIPES, ACTIONS, TRIGGERS, TRIGGER_NAMES, triggerEvents } from '../workflowTemplates.js';
 
 const MSG_BADGE = { pending: 'blue', sent: 'green', simulated: 'amber', failed: 'red', cancelled: '', skipped: '', sending: 'blue' };
 const RUN_BADGE = { scheduled: 'blue', waiting: 'blue', running: 'blue', completed: 'green', stopped: 'amber', cancelled: '', failed: 'red' };
@@ -87,7 +87,7 @@ function Runs() {
             <tr onClick={() => setOpen(open === r.id ? null : r.id)} style={{ cursor: 'pointer' }}>
               <td style={{ width: 20 }}>{open === r.id ? <ChevronDown size={14} /> : <ChevronRight size={14} />}</td>
               <td><b>{r.workflow_name}</b></td>
-              <td className="small">{TRIGGERS[r.trigger_type]?.label}</td>
+              <td className="small">{TRIGGER_NAMES[r.trigger_type] || r.trigger_type}</td>
               <td className="small">{r.event_name} · {r.invitee_name}<div className="muted">{when(r.start_utc)}</div></td>
               <td><span className={`badge ${RUN_BADGE[r.status]}`}>{r.status}</span></td>
               <td className="small">{['scheduled', 'waiting'].includes(r.status) ? when(r.next_run_at) : '—'}</td>
@@ -114,6 +114,8 @@ export default function Workflows() {
   const [tab, setTab] = useState('workflows');
   const [sub, setSub] = useState('runs');
   const [list, setList] = useState(null);
+  const [events, setEvents] = useState([]);
+  useEffect(() => { api('/event-types').then(setEvents).catch(() => {}); }, []);
   const nav = useNavigate();
   const toast = useToast();
   const load = () => api('/workflows').then(setList);
@@ -186,8 +188,16 @@ export default function Workflows() {
                 <div className="wf-icon email" style={{ background: '#fff4d6', color: '#b26b00' }}><Zap size={20} /></div>
                 <div style={{ flex: 1, minWidth: 0 }}>
                   <Link to={`/app/workflows/${w.id}`} style={{ fontWeight: 700, fontSize: 15, color: 'var(--text)' }}>{w.name}</Link>
-                  <div className="muted small" style={{ marginTop: 3 }}>
-                    {w.triggers.map((t) => TRIGGERS[t.type]?.describe(t)).join(' or ')} · {w.apply_all ? 'All event types' : `${w.event_type_ids.length} event type(s)`}
+                  <div className="wf-triggers">
+                    {w.triggers.map((t, i) => {
+                      const m = TRIGGERS[t.type];
+                      if (!m) return null;
+                      return (
+                        <span key={i} className="wf-trigger">
+                          <m.icon size={12} color={m.color} /> {m.label} <span className="muted">· {triggerEvents(t, events) || 'no event chosen'}</span>
+                        </span>
+                      );
+                    })}
                   </div>
                   <MiniFlow steps={w.steps} />
                 </div>

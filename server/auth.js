@@ -19,11 +19,18 @@ export function verifyPassword(pw, stored) {
 
 export const signToken = (user) => jwt.sign({ uid: user.id }, SECRET, { expiresIn: '30d' });
 
-export function requireAuth(req, res, next) {
+/** The signed-in user's id if the request carries a valid token, else null (never throws). */
+export function userIdFromRequest(req) {
+  const token = (req.headers.authorization || '').replace(/^Bearer\s+/i, '');
+  if (!token) return null;
+  try { return jwt.verify(token, SECRET).uid ?? null; } catch { return null; }
+}
+
+export async function requireAuth(req, res, next) {
   const token = (req.headers.authorization || '').replace(/^Bearer\s+/i, '');
   try {
     const { uid } = jwt.verify(token, SECRET);
-    const user = q.get('SELECT * FROM users WHERE id = ?', uid);
+    const user = await q.get('SELECT * FROM users WHERE id = ?', uid);
     if (!user) throw new Error('no user');
     req.user = user;
     next();

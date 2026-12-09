@@ -19,7 +19,7 @@ export const webhookRouter = Router();
 const r = Router();
 r.use(requireAuth);
 
-const ownWa = (req, id = req.params.id) => q.get('SELECT * FROM whatsapp_accounts WHERE id = ? AND user_id = ?', id, req.user.id);
+const ownWa = async (req, id = req.params.id) => q.get('SELECT * FROM whatsapp_accounts WHERE id = ? AND user_id = ?', id, req.user.id);
 function needWaba(res, a) {
   if (!a) { bad(res, 'Account not found', 404); return false; }
   if (!a.waba_id) { bad(res, 'This number has no WhatsApp Business Account ID. Edit it and add the WABA ID first.'); return false; }
@@ -27,15 +27,15 @@ function needWaba(res, a) {
 }
 
 async function syncTemplates(id) {
-  const a = q.get('SELECT * FROM whatsapp_accounts WHERE id = ?', id);
+  const a = await q.get('SELECT * FROM whatsapp_accounts WHERE id = ?', id);
   const templates = await fetchTemplates(waAccountToWa(a));
-  q.run('UPDATE whatsapp_accounts SET templates_json = ?, templates_synced_at = ? WHERE id = ?', JSON.stringify(templates), new Date().toISOString(), id);
+  await q.run('UPDATE whatsapp_accounts SET templates_json = ?, templates_synced_at = ? WHERE id = ?', JSON.stringify(templates), new Date().toISOString(), id);
   return templates;
 }
 
 /* ---------------------------- Embedded Signup ---------------------------- */
 
-r.get('/whatsapp/embedded-config', (req, res) => {
+r.get('/whatsapp/embedded-config', async (req, res) => {
   const { META_APP_ID, META_APP_SECRET, META_CONFIG_ID } = process.env;
   res.json({
     enabled: !!(META_APP_ID && META_APP_SECRET && META_CONFIG_ID),
@@ -81,19 +81,20 @@ r.post('/whatsapp/embedded-signup', async (req, res) => {
 
   let info = {};
   try { info = await fetchPhoneInfo(wa); } catch (e) { notes.push(e.message); }
-  const existing = q.get('SELECT id FROM whatsapp_accounts WHERE user_id = ? AND phone_number_id = ?', req.user.id, phone_number_id);
+  const existing = await q.get('SELECT id FROM whatsapp_accounts WHERE user_id = ? AND phone_number_id = ?', req.user.id, phone_number_id);
   let id;
   if (existing) {
     id = existing.id;
-    q.run(`UPDATE whatsapp_accounts SET waba_id=?, access_token=?, api_version=?, source='embedded_signup' WHERE id=?`, waba_id, token, v, id);
+    await q.run(`UPDATE whatsapp_accounts SET waba_id=?, access_token=?, api_version=?, source='embedded_signup' WHERE id=?`, waba_id, token, v, id);
   } else {
-    id = q.run(
+    const isFirst = !(await q.get('SELECT 1 FROM whatsapp_accounts WHERE user_id = ?', req.user.id));
+    id = (await q.run(
       `INSERT INTO whatsapp_accounts (user_id, label, phone_number_id, waba_id, access_token, api_version, source, is_default)
        VALUES (?, ?, ?, ?, ?, ?, 'embedded_signup', ?)`,
       req.user.id, (label || info.verified_name || 'WhatsApp Business').slice(0, 80), phone_number_id, waba_id, token, v,
-      q.get('SELECT 1 FROM whatsapp_accounts WHERE user_id = ?', req.user.id) ? 0 : 1).id;
+      isFirst ? 1 : 0)).id;
   }
-  q.run(`UPDATE whatsapp_accounts SET status=?, status_message=?, display_phone=?, verified_name=?, quality_rating=? WHERE id=?`,
+  await q.run(`UPDATE whatsapp_accounts SET status=?, status_message=?, display_phone=?, verified_name=?, quality_rating=? WHERE id=?`,
     info.display_phone_number ? 'connected' : 'error', notes.join(' · ') || null,
     info.display_phone_number || null, info.verified_name || null, info.quality_rating || null, id);
   try { await syncTemplates(id); } catch { /* templates are optional at this point */ }
@@ -103,7 +104,7 @@ r.post('/whatsapp/embedded-signup', async (req, res) => {
 /* ------------------------------- Templates ------------------------------- */
 
 r.post('/whatsapp-accounts/:id/templates/sync', async (req, res) => {
-  const a = ownWa(req);
+  const a = await ownWa(req);
   if (!needWaba(res, a)) return;
   try { res.json(await syncTemplates(a.id)); } catch (e) { bad(res, e.message); }
 });
@@ -119,7 +120,7 @@ function checkVars(text, examples, where) {
 }
 
 r.post('/whatsapp-accounts/:id/templates', async (req, res) => {
-  const a = ownWa(req);
+  const a = await ownWa(req);
   if (!needWaba(res, a)) return;
   const b = req.body || {};
   try {
@@ -166,7 +167,7 @@ r.post('/whatsapp-accounts/:id/templates', async (req, res) => {
 });
 
 r.delete('/whatsapp-accounts/:id/templates/:name', async (req, res) => {
-  const a = ownWa(req);
+  const a = await ownWa(req);
   if (!needWaba(res, a)) return;
   try {
     await graph(waAccountToWa(a), `${a.waba_id}/message_templates?name=${encodeURIComponent(req.params.name)}`, { method: 'DELETE' });
@@ -177,26 +178,26 @@ r.delete('/whatsapp-accounts/:id/templates/:name', async (req, res) => {
 /* ---------------------------- Phone numbers ---------------------------- */
 
 r.get('/whatsapp-accounts/:id/phone-numbers', async (req, res) => {
-  const a = ownWa(req);
+  const a = await ownWa(req);
   if (!needWaba(res, a)) return;
   try {
     const data = await graph(waAccountToWa(a),
       `${a.waba_id}/phone_numbers?fields=id,display_phone_number,verified_name,quality_rating,code_verification_status,name_status,messaging_limit_tier,status,platform_type`);
-    const mine = new Set(q.all('SELECT phone_number_id FROM whatsapp_accounts WHERE user_id = ?', req.user.id).map((x) => x.phone_number_id));
+    const mine = new Set(await q.all('SELECT phone_number_id FROM whatsapp_accounts WHERE user_id = ?', req.user.id).map((x) => x.phone_number_id));
     res.json((data.data || []).map((n) => ({ ...n, connected: mine.has(n.id) })));
   } catch (e) { bad(res, e.message); }
 });
 
 /** Add another number from the same WABA as its own sender (shares the token). */
 r.post('/whatsapp-accounts/:id/phone-numbers/:pnid/connect', async (req, res) => {
-  const a = ownWa(req);
+  const a = await ownWa(req);
   if (!needWaba(res, a)) return;
-  if (q.get('SELECT 1 FROM whatsapp_accounts WHERE user_id = ? AND phone_number_id = ?', req.user.id, req.params.pnid))
+  if (await q.get('SELECT 1 FROM whatsapp_accounts WHERE user_id = ? AND phone_number_id = ?', req.user.id, req.params.pnid))
     return bad(res, 'This number is already connected.');
   const wa = { ...waAccountToWa(a), phoneNumberId: req.params.pnid };
   try {
     const info = await fetchPhoneInfo(wa);
-    const { id } = q.run(
+    const { id } = await q.run(
       `INSERT INTO whatsapp_accounts (user_id, label, phone_number_id, waba_id, access_token, api_version, source, status,
          display_phone, verified_name, quality_rating, templates_json, templates_synced_at)
        VALUES (?, ?, ?, ?, ?, ?, ?, 'connected', ?, ?, ?, ?, ?)`,
@@ -207,7 +208,7 @@ r.post('/whatsapp-accounts/:id/phone-numbers/:pnid/connect', async (req, res) =>
 });
 
 r.post('/whatsapp-accounts/:id/register', async (req, res) => {
-  const a = ownWa(req);
+  const a = await ownWa(req);
   if (!a) return bad(res, 'Not found', 404);
   if (!/^\d{6}$/.test(req.body?.pin || '')) return bad(res, 'Enter a 6-digit PIN.');
   try {
@@ -223,7 +224,7 @@ const VERTICALS = ['UNDEFINED', 'OTHER', 'AUTO', 'BEAUTY', 'APPAREL', 'EDU', 'EN
   'HOTEL', 'HEALTH', 'NONPROFIT', 'PROF_SERVICES', 'RETAIL', 'TRAVEL', 'RESTAURANT', 'NOT_A_BIZ'];
 
 r.get('/whatsapp-accounts/:id/profile', async (req, res) => {
-  const a = ownWa(req);
+  const a = await ownWa(req);
   if (!a) return bad(res, 'Not found', 404);
   try {
     const data = await graph(waAccountToWa(a), `${a.phone_number_id}/whatsapp_business_profile?fields=${PROFILE_FIELDS}`);
@@ -232,7 +233,7 @@ r.get('/whatsapp-accounts/:id/profile', async (req, res) => {
 });
 
 r.put('/whatsapp-accounts/:id/profile', async (req, res) => {
-  const a = ownWa(req);
+  const a = await ownWa(req);
   if (!a) return bad(res, 'Not found', 404);
   const b = req.body || {};
   if ((b.about || '').length > 139) return bad(res, '"About" can be at most 139 characters.');
@@ -254,8 +255,8 @@ r.put('/whatsapp-accounts/:id/profile', async (req, res) => {
 
 /* ------------------------------ Message log ------------------------------ */
 
-r.get('/whatsapp/messages', (req, res) => {
-  const rows = q.all(
+r.get('/whatsapp/messages', async (req, res) => {
+  const rows = await q.all(
     `SELECT m.id, m.recipient_address, m.status, m.delivery_status, m.delivery_updated_at, m.error, m.preview, m.sent_at, m.send_at,
             w.name AS workflow_name, b.invitee_name, e.name AS event_name
        FROM scheduled_messages m LEFT JOIN workflows w ON w.id = m.workflow_id
@@ -275,7 +276,7 @@ r.get('/whatsapp/messages', (req, res) => {
   });
 });
 
-r.get('/whatsapp/webhook-info', (req, res) => {
+r.get('/whatsapp/webhook-info', async (req, res) => {
   res.json({
     callback_url: `${(process.env.PUBLIC_URL || process.env.APP_URL || 'http://localhost:4000').replace(/\/$/, '')}/api/webhooks/whatsapp`,
     verify_token_set: !!process.env.WA_WEBHOOK_VERIFY_TOKEN,
@@ -286,7 +287,7 @@ r.get('/whatsapp/webhook-info', (req, res) => {
 /* =============================== Webhook =============================== */
 // Configure in Meta App → WhatsApp → Configuration → Webhook (subscribe to "messages").
 
-webhookRouter.get('/webhooks/whatsapp', (req, res) => {
+webhookRouter.get('/webhooks/whatsapp', async (req, res) => {
   const token = process.env.WA_WEBHOOK_VERIFY_TOKEN;
   if (token && req.query['hub.mode'] === 'subscribe' && req.query['hub.verify_token'] === token) {
     return res.status(200).send(String(req.query['hub.challenge'] || ''));
@@ -294,25 +295,26 @@ webhookRouter.get('/webhooks/whatsapp', (req, res) => {
   res.sendStatus(403);
 });
 
-webhookRouter.post('/webhooks/whatsapp', (req, res) => {
+webhookRouter.post('/webhooks/whatsapp', async (req, res) => {
   const secret = process.env.META_APP_SECRET;
   if (secret) {
     const sig = String(req.headers['x-hub-signature-256'] || '');
     const expected = 'sha256=' + createHmac('sha256', secret).update(req.rawBody || Buffer.from('')).digest('hex');
     if (sig.length !== expected.length || !timingSafeEqual(Buffer.from(sig), Buffer.from(expected))) return res.sendStatus(401);
   }
-  res.sendStatus(200); // acknowledge fast; Meta retries otherwise
+  // update first, then acknowledge (a cloud function may stop as soon as it has answered)
   try {
     for (const entry of req.body?.entry || []) {
       for (const change of entry.changes || []) {
         for (const st of change.value?.statuses || []) {
-          q.run(`UPDATE scheduled_messages SET delivery_status = ?, delivery_updated_at = ?, error = COALESCE(?, error) WHERE provider_id = ?`,
+          await q.run(`UPDATE scheduled_messages SET delivery_status = ?, delivery_updated_at = ?, error = COALESCE(?, error) WHERE provider_id = ?`,
             st.status, new Date(Number(st.timestamp) * 1000 || Date.now()).toISOString(),
             st.errors?.[0] ? `${st.errors[0].title || ''} ${st.errors[0].message || ''}`.trim() : null, st.id);
         }
       }
     }
   } catch (e) { console.error('[webhook] whatsapp', e); }
+  res.sendStatus(200);
 });
 
 export default r;

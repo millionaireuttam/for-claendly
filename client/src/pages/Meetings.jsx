@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { CalendarDays, ChevronDown, ChevronRight, Mail, MessageCircle, Phone, Users, Zap } from 'lucide-react';
+import { CalendarDays, ChevronDown, ChevronRight, Mail, MessageCircle, Phone, RefreshCcw, Users, Zap } from 'lucide-react';
 import { api, fmt, locationLabel } from '../api.js';
 import { useAuth, useToast } from '../App.jsx';
 
@@ -71,7 +71,10 @@ export default function Meetings() {
                 </div>
                 <div>
                   <div style={{ fontWeight: 700 }}>{b.invitee_name}</div>
-                  <div className="muted">Event type <b>{b.event_name}</b> {b.kind === 'group' && <span className="badge blue"><Users size={11} /> Group</span>}</div>
+                  <div className="muted">
+                    Event type <b>{b.event_name}</b> {b.kind === 'group' && <span className="badge blue"><Users size={11} /> Group</span>}
+                    {b.reschedule_count > 0 && <span className="badge amber" title={`Rescheduled ${b.reschedule_count}×`}><RefreshCcw size={11} /> Rescheduled</span>}
+                  </div>
                   {open === b.id && (
                     <div style={{ marginTop: 12, display: 'flex', flexDirection: 'column', gap: 6 }}>
                       <div className="row small" style={{ gap: 8 }}><Mail size={14} /> {b.invitee_email}</div>
@@ -79,6 +82,12 @@ export default function Meetings() {
                       <div className="small muted">Location: {locationLabel(b.location_type)} {b.location_value}</div>
                       <div className="small muted">Invitee time zone: {b.invitee_timezone}</div>
                       {b.notes && <div className="small"><b>Notes:</b> {b.notes}</div>}
+                      {b.previous_start_utc && (
+                        <div className="small muted">
+                          Rescheduled by {b.rescheduled_by || 'invitee'} from {fmt(b.previous_start_utc, tz, { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' })}
+                          {b.reschedule_count > 1 ? ` (${b.reschedule_count} times)` : ''}{b.reschedule_reason ? ` — ${b.reschedule_reason}` : ''}
+                        </div>
+                      )}
                       {b.status === 'cancelled' && <div className="small" style={{ color: 'var(--danger)' }}>Cancelled by {b.cancelled_by}{b.cancel_reason ? `: ${b.cancel_reason}` : ''}</div>}
                       <div style={{ fontWeight: 700, marginTop: 8 }} className="small">Workflow reminders</div>
                       <Reminders booking={b} tz={tz} />
@@ -86,6 +95,11 @@ export default function Meetings() {
                   )}
                 </div>
                 <div className="row" style={{ gap: 6 }}>
+                  {scope === 'upcoming' && Date.parse(b.start_utc) > Date.now() && (
+                    <a className="btn btn-sm" href={`/booking/${b.cancel_token}/reschedule`} target="_blank" rel="noreferrer" title="Pick a new time (opens the reschedule page)">
+                      <RefreshCcw /> Reschedule
+                    </a>
+                  )}
                   {scope === 'upcoming' && <button className="btn btn-sm btn-danger" onClick={() => cancel(b)}>Cancel</button>}
                   <button className="btn btn-sm btn-ghost" onClick={() => setOpen(open === b.id ? null : b.id)}>
                     {open === b.id ? <ChevronDown /> : <ChevronRight />} Details

@@ -19,6 +19,27 @@ To turn off auto-start, delete `%APPDATA%\Microsoft\Windows\Start Menu\Programs\
 
 > If PowerShell says *"running scripts is disabled"*, type `npm.cmd` instead of `npm` (e.g. `npm.cmd run dev`).
 
+## Live on Vercel: https://for-claendly-brzt.vercel.app
+
+The same app runs online on Vercel (project `for-claendly-brzt`, deployed from this repo's `main` branch).
+- **Data:** stored directly in the Supabase project, in the **`slotly_app`** schema (Table Editor → schema `slotly_app`): `users`, `event_types`, `bookings`, `workflows`, `workflow_runs`, `scheduled_messages`, `payment_accounts` and so on.
+  - The app connects as its own database login, `slotly_app`, which can only use that schema.
+  - This data is separate from your local app's data (`data/slotly.db`).
+- **Login data:** sign-ups and logins also go to Authentication → Users, `profiles` and `login_events`, the same as for the local app. This needs `SUPABASE_FUNCTION_SECRET` set in Vercel.
+- **Reminders:** Vercel can't run a background timer. A Supabase cron job (`slotly-scheduler-tick`, using pg_cron + pg_net) calls `/api/cron/tick` every minute, so steps fire within about a minute of their time.
+- **How it runs:** `api/index.js` runs the Express app as a Vercel function in Seoul (`icn1`), next to the database; `vercel.json` routes `/api/*` to it.
+  - The server picks Postgres when `DATABASE_URL` is set (`server/db-pg.js`) and SQLite otherwise (`server/db-sqlite.js`).
+  - The SQL is the same for both: `?` placeholders are converted for Postgres.
+- **Vercel environment variables:**
+  - `DATABASE_URL`, `JWT_SECRET`, `CRON_SECRET` (marked sensitive)
+  - `APP_URL`, `PUBLIC_URL`
+  - `SUPABASE_URL`, from the Supabase integration
+  - `SUPABASE_FUNCTION_SECRET`, the same value as in `.env`
+- **Setup** (already done for this project):
+  - Run [`004_slotly_cloud_app.sql`](supabase/migrations/004_slotly_cloud_app.sql) and [`005_slotly_cloud_cron.sql`](supabase/migrations/005_slotly_cloud_cron.sql).
+  - Give the `slotly_app` role `LOGIN` and a password.
+  - Add the Vault secrets `slotly_cron_secret` (= `CRON_SECRET`) and `slotly_app_url`.
+
 ## Run it (development)
 
 Requires Node.js 22.13+ (it uses the built-in `node:sqlite`, so there's no database to install).
@@ -39,40 +60,49 @@ A demo account (`demo@slotly.test`) was created during local development. You ca
 |---|---|
 | **Scheduling** | Event types (1:1 or group with max seats), duration, location (Meet/Zoom/phone/in person/custom), color, min notice, booking window, buffers, start-time increments, on/off, duplicate, copy link |
 | **Single-use links** | Links that can be booked only once (`/d/<token>`) |
-| **Public pages** | `/<username>` landing page, `/<username>/<event>` calendar + time picker in the invitee's time zone, a confirmation page, and an invitee self-cancel link |
-| **Meetings** | Upcoming / past / cancelled, invitee details, host cancel, each meeting's reminder status |
+| **Public pages** | `/<username>` landing page, `/<username>/<event>` calendar + time picker in the invitee's time zone, a confirmation page, and invitee links to reschedule or cancel |
+| **Rescheduling** | Invitees (from their link) and hosts (from Meetings) can move a meeting to another free time. The old time, reason and who moved it are kept, and waiting reminders move with the meeting |
+| **Meetings** | Upcoming / past / cancelled, invitee details, host reschedule and cancel, each meeting's reminder status |
 | **Availability** | Default weekly hours, several intervals per day, time zone |
 | **Per-event date & time** | Each event can use your default hours or its own: custom weekly hours, date-specific hours (add extra hours or block a day), and an optional bookable date range |
 | **WABA** | Connect one or more WhatsApp Business API numbers. Each is verified with Meta. You see its display number, verified name and quality rating, and its message templates are synced. Set a default, send tests |
 | **Email** | Connect senders with presets for Zoho Mail (by region, personal or custom domain), Zoho ZeptoMail, Gmail, Outlook or any SMTP. The connection is checked, you set a default and send tests |
 | **Contacts** | Built automatically from invitees |
-| **Workflows** | Trigger: *before event*, *after event*, *on booking*, or *on cancel*, with a minutes/hours/days offset. Channel: Email or WhatsApp. Recipient: invitee or host. Choose which event types it applies to. Insert variables, preview live, start from templates |
+| **Workflows** | Triggers: *Event booked*, *Meeting cancelled*, *Meeting rescheduled*, each for the event types you pick. Actions: email, WhatsApp, delays, wait-until, conditions, webhooks. Insert variables, preview live, start from recipes |
 | **Activity** | Log of every scheduled, sent, simulated or failed message with its rendered content |
 | **Workflow senders** | Each workflow can pick which WhatsApp number or email sender it uses. Otherwise: your default account, then the platform `.env`, then simulated |
 
 ### Workflow builder (trigger → actions)
 A workflow has one or more **triggers** and a chain of **actions**, edited on a visual canvas.
 
-- **Triggers:**
-  - *Event booked*
-  - *Before event starts* (with an offset)
-  - *After event ends* (with an offset)
-  - *Event cancelled*
+- **Triggers** (each one asks *which event is it for?*: all event types, or the ones you tick):
+  - *Event booked*. Optionally also starts for meetings that were already booked when the workflow is switched on.
+  - *Meeting cancelled*
+  - *Meeting rescheduled*
+  - Reminders before or after a meeting are *Event booked* + a timing step (e.g. *Before event*: 24 hours).
+    Each timing step tied to a moment says what to do if that moment has already passed: stop, or continue right away.
 - **Actions:**
   - *Send WABA message* (template or text)
   - *Send email*
-  - *Delay*: wait X minutes, hours or days
-  - *Wait until*: X before or after the event start or end
+  - Timing:
+    - *Delay*: wait X minutes, hours or days
+    - *Before event*: until X before the meeting starts (or ends), e.g. 24 hours before
+    - *After event*: until X after the meeting ends (or starts), e.g. 1 hour after
+    - *Wait until (time)*: until a clock time, e.g. 9:00 AM on the meeting day, N days before or after it, the next 9:00 AM,
+      or a specific date. Uses the invitee's or your time zone.
   - *Condition*: continue only if a rule is true
   - *Send webhook*: POSTs JSON to Zapier, Make or a CRM
 
 How it runs:
 - When a trigger fires for a booking, a **run** is created (`workflow_runs`).
 - The scheduler (`server/workflows.js`, every 15 seconds) executes the steps in order:
-  - Delay and Wait-until park the run until their time.
+  - Timing steps park the run until their time.
   - A Condition that isn't met stops the run.
   - Progress is saved after every step, so a restart never repeats a message.
-- If the booking is cancelled, unfinished runs are cancelled too. Runs started by the *Event cancelled* trigger are the exception.
+- If the booking is cancelled, unfinished runs are cancelled too. Runs started by the *Meeting cancelled* trigger are the exception.
+- If the booking is rescheduled, runs parked at a timing step tied to the meeting (Before/After event, or a clock time on/around the meeting day) move to the new time (or stop, if that moment has now passed and the step says *stop*). Then *Meeting rescheduled* workflows start.
+- Switching a workflow off pauses its unfinished runs; switching it back on resumes them for meetings that are still upcoming.
+- Older workflows with *Before event* / *After event* triggers are converted automatically to *Event booked* + a *Before event* / *After event* step. Older "Wait until X before/after" steps become *Before event* / *After event*.
 - **Workflows → Activity** shows each run's step-by-step log and every message sent.
 - With no sender connected, messages are **simulated**. They are rendered and logged but not delivered.
 
@@ -98,7 +128,7 @@ When `SUPABASE_URL` and `SUPABASE_FUNCTION_SECRET` are set in `.env`, Slotly cop
 - **Authentication → Users:** every Slotly account, with the same password once the person next signs up or logs in. "Last signed in" is kept up to date.
 - **`profiles` table:** name, URL username, timezone, login count and last login for each account.
 - **`login_events` table:** every sign-up, login and failed login, with email, IP address, browser and time. Failed logins say why (`wrong_password` or `unknown_email`).
-- **`bookings` table:** every booking: event, invitee name, email and phone, time, notes, status and cancel reason.
+- **`bookings` table:** every booking: event, invitee name, email and phone, time, notes, status, cancel reason, and reschedules (previous time, count, who moved it and why).
 - **`event_types` table:** each host's event types.
 - **`messages` table:** every email and WhatsApp message sent by workflows, with its status, WhatsApp delivery status and content.
 - **`contacts` view:** everyone who booked, with booking and cancellation counts.
@@ -117,19 +147,23 @@ How it works:
 
 Setup (sync stays off until both `.env` values are set):
 1. Create a Supabase project.
-2. Run [`001_slotly_login_data.sql`](supabase/migrations/001_slotly_login_data.sql), then [`002_slotly_app_data.sql`](supabase/migrations/002_slotly_app_data.sql), in the SQL editor.
+2. Run [`001_slotly_login_data.sql`](supabase/migrations/001_slotly_login_data.sql), [`002_slotly_app_data.sql`](supabase/migrations/002_slotly_app_data.sql) and [`003_slotly_reschedules.sql`](supabase/migrations/003_slotly_reschedules.sql), in that order, in the SQL editor.
 3. Run `node scripts/supabase-secret.mjs`. It saves `SUPABASE_FUNCTION_SECRET` in `.env` and prints a hash.
 4. Put that hash in place of `__SECRET_SHA256__` in [`supabase/functions/slotly-auth/index.ts`](supabase/functions/slotly-auth/index.ts). Deploy the function with JWT verification **off**, because it checks the secret itself: `supabase functions deploy slotly-auth --no-verify-jwt`.
 5. Set `SUPABASE_URL=https://<project-ref>.supabase.co` in `.env`, then run `scripts\update-app.cmd`.
 
 ### Template variables
 `invitee_name`, `invitee_first_name`, `invitee_email`, `invitee_phone`, `event_name`, `event_date`, `event_time`,
-`event_end_time`, `event_duration`, `timezone`, `location`, `host_name`, `host_email`, `notes`, `cancel_link`, `booking_page`
+`event_end_time`, `event_duration`, `timezone`, `location`, `host_name`, `host_email`, `notes`, `cancel_link`, `reschedule_link`,
+`previous_event_date`, `previous_event_time` (the time before the latest reschedule), `booking_page`
 
 ## Structure
 ```
 server/            Express API (ESM)
-  db.js            SQLite schema (data/slotly.db)
+  app.js           the Express app (index.js = local server, api/index.js = Vercel function)
+  db.js            picks the database: db-sqlite.js (local, data/slotly.db) or db-pg.js (Postgres on Supabase)
+  pg-schema.sql    the Postgres tables (same columns as SQLite)
+  routes-cron.js   /api/cron/tick: runs due workflow steps in the cloud (called every minute by Supabase)
   slots.js         availability → bookable slots (timezone-aware, buffers, group seats)
   workflows.js     scheduling + rendering + delivery of workflow messages
   notify.js        SMTP (nodemailer) and WhatsApp Cloud API senders

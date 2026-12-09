@@ -8,7 +8,7 @@ const parseJson = (s) => { try { return JSON.parse(s || '[]') || []; } catch { r
  * Compute bookable slot start times for an event type in [from, to) (ms timestamps).
  * Availability is defined in the host's timezone; results are UTC ISO strings.
  */
-export function computeSlots(et, host, from, to) {
+export async function computeSlots(et, host, from, to, { excludeBookingId = null } = {}) {
   const tz = host.timezone || 'UTC';
   const now = Date.now();
   const earliest = Math.max(from, now + (et.min_notice_minutes || 0) * 60000);
@@ -18,7 +18,7 @@ export function computeSlots(et, host, from, to) {
   const custom = et.availability_mode === 'custom';
   const rules = custom
     ? parseJson(et.weekly_hours)
-    : q.all('SELECT weekday, start_time, end_time FROM availability WHERE user_id = ?', host.id);
+    : await q.all('SELECT weekday, start_time, end_time FROM availability WHERE user_id = ?', host.id);
   const overrides = new Map(parseJson(et.date_overrides).map((o) => [o.date, o.ranges || []]));
   const rangeStart = et.date_range_start || null;
   const rangeEnd = et.date_range_end || null;
@@ -29,15 +29,15 @@ export function computeSlots(et, host, from, to) {
   const isGroup = et.kind === 'group';
   const max = isGroup ? Math.max(1, et.max_invitees) : 1;
 
-  const bookings = q
-    .all(
+  const bookings = (await q.all(
       `SELECT b.event_type_id, b.start_utc, b.end_utc, e.buffer_before, e.buffer_after
          FROM bookings b JOIN event_types e ON e.id = b.event_type_id
-        WHERE b.user_id = ? AND b.status = 'confirmed' AND b.end_utc > ? AND b.start_utc < ?`,
+        WHERE b.user_id = ? AND b.status = 'confirmed' AND b.end_utc > ? AND b.start_utc < ? AND b.id IS NOT ?`,
       host.id,
       new Date(earliest - DAY).toISOString(),
-      new Date(latest + DAY).toISOString()
-    )
+      new Date(latest + DAY).toISOString(),
+      excludeBookingId
+    ))
     .map((b) => ({
       ...b,
       s: Date.parse(b.start_utc) - b.buffer_before * 60000,

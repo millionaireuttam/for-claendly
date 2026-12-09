@@ -1,6 +1,6 @@
 import { useState, useRef, useEffect } from 'react';
 import { NavLink, useNavigate, useLocation } from 'react-router-dom';
-import { Link2, CalendarDays, Clock, Users, Workflow, Blocks, Plus, UserCircle, LogOut, MessageCircle, Mail, Menu, X } from 'lucide-react';
+import { Link2, CalendarDays, Clock, Users, Workflow, Blocks, Plus, UserCircle, LogOut, MessageCircle, Mail, Menu, X, CreditCard } from 'lucide-react';
 import { useAuth } from '../App.jsx';
 
 const NAV = [
@@ -10,6 +10,7 @@ const NAV = [
   { to: '/app/contacts', label: 'Contacts', icon: Users },
   { to: '/app/whatsapp', label: 'WABA', icon: MessageCircle },
   { to: '/app/email', label: 'Email', icon: Mail },
+  { to: '/app/payments', label: 'Payments', icon: CreditCard },
   { to: '/app/workflows', label: 'Workflows', icon: Workflow },
   { to: '/app/integrations', label: 'Integrations & apps', icon: Blocks },
 ];

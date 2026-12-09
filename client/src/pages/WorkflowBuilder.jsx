@@ -1,18 +1,18 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { Link, useNavigate, useParams, useSearchParams } from 'react-router-dom';
 import {
-  ArrowLeft, Zap, Plus, Trash2, MoreHorizontal, Pencil, Copy, ArrowUp, ArrowDown, X, ChevronDown, Check, AlertTriangle, Flag,
+  ArrowLeft, Zap, Plus, Trash2, MoreHorizontal, Pencil, Copy, ArrowUp, ArrowDown, X, Check, AlertTriangle, Flag, Layers, AlarmClock,
 } from 'lucide-react';
 import { api } from '../api.js';
 import { useToast } from '../App.jsx';
 import { useClickOutside } from '../components/Layout.jsx';
 import {
-  TRIGGERS, ACTIONS, RECIPES, VARIABLES, CONDITION_FIELDS, OPERATORS, needsValue, conditionText, renderSample, blankWorkflow, fmtDuration,
+  TRIGGERS, ACTIONS, RECIPES, VARIABLES, CONDITION_FIELDS, OPERATORS, needsValue, conditionText, renderSample, blankWorkflow,
+  newTrigger, triggerEvents, describeTrigger, time12, WAIT_DAYS, waitUntilText,
 } from '../workflowTemplates.js';
 
 const uid = () => Math.random().toString(36).slice(2, 10);
-const UNITS = [{ v: 1, l: 'minutes' }, { v: 60, l: 'hours' }, { v: 1440, l: 'days' }];
-const splitOffset = (m) => (m && m % 1440 === 0 ? [m / 1440, 1440] : m && m % 60 === 0 ? [m / 60, 60] : [m || 0, 1]);
+const triggerReady = (t) => t.all_events || (t.event_type_ids || []).length > 0;
 
 /* ============================== small pieces ============================== */
 
@@ -86,40 +86,93 @@ function VarChips({ onInsert }) {
   );
 }
 
+function IfPassedField({ value, onChange }) {
+  return (
+    <div className="field"><label className="label">If that moment has already passed</label>
+      <select className="select" value={value === 'stop' ? 'stop' : 'continue'} onChange={(e) => onChange(e.target.value)}>
+        <option value="stop">Stop the workflow (skip the rest)</option>
+        <option value="continue">Continue with the next step right away</option>
+      </select>
+    </div>
+  );
+}
+
+function QuickPicks({ items, isOn, onPick }) {
+  return (
+    <div className="quick-picks">
+      {items.map((it) => (
+        <button key={it.label} type="button" className={`quick-pick${isOn(it) ? ' on' : ''}`} onClick={() => onPick(it)}>{it.label}</button>
+      ))}
+    </div>
+  );
+}
+
+const BEFORE_PICKS = [{ label: '15 min', amount: 15, unit: 'minutes' }, { label: '1 hour', amount: 1, unit: 'hours' },
+  { label: '24 hours', amount: 24, unit: 'hours' }, { label: '2 days', amount: 2, unit: 'days' }];
+const AFTER_PICKS = [{ label: 'Right away', amount: 0, unit: 'minutes' }, { label: '1 hour', amount: 1, unit: 'hours' },
+  { label: '1 day', amount: 1, unit: 'days' }, { label: '1 week', amount: 7, unit: 'days' }];
+const TIME_PICKS = ['08:00', '09:00', '12:00', '17:00', '19:00'];
+const todayIso = () => new Date().toLocaleDateString('en-CA');
+
 /* ============================== drawers ============================== */
 
-function TriggerEditor({ trigger, onChange }) {
-  const [amount, unit] = splitOffset(trigger.offset_minutes);
-  const timed = trigger.type === 'before_event' || trigger.type === 'after_event';
+function TriggerEditor({ trigger, onChange, events, usedTypes }) {
+  const ids = trigger.event_type_ids || [];
+  const ready = triggerReady(trigger);
+  const toggle = (id) => onChange({ ...trigger, all_events: false, event_type_ids: ids.includes(id) ? ids.filter((x) => x !== id) : [...ids, id] });
   return (
     <>
       <div className="field">
-        <label className="label">Trigger</label>
-        <select className="select" value={trigger.type} onChange={(e) => onChange({ ...trigger, type: e.target.value })}>
-          {Object.entries(TRIGGERS).map(([k, t]) => <option key={k} value={k}>{t.label}</option>)}
-        </select>
-      </div>
-      {timed && (
-        <div className="row">
-          <div className="field" style={{ width: 100 }}>
-            <label className="label">{trigger.type === 'before_event' ? 'How long before' : 'How long after'}</label>
-            <input className="input" type="number" min={0} value={amount} onChange={(e) => onChange({ ...trigger, offset_minutes: Math.max(0, +e.target.value) * unit })} />
-          </div>
-          <div className="field" style={{ flex: 1 }}>
-            <label className="label">&nbsp;</label>
-            <select className="select" value={unit} onChange={(e) => onChange({ ...trigger, offset_minutes: amount * +e.target.value })}>
-              {UNITS.map((u) => <option key={u.v} value={u.v}>{u.l}</option>)}
-            </select>
-          </div>
+        <label className="label">When this happens</label>
+        <div className="trig-options">
+          {Object.entries(TRIGGERS).map(([k, t]) => {
+            const taken = k !== trigger.type && usedTypes.includes(k);
+            return (
+              <button key={k} type="button" disabled={taken} title={taken ? 'Already a trigger of this workflow' : ''}
+                className={`trig-option${trigger.type === k ? ' on' : ''}`} style={{ '--c': t.color }}
+                onClick={() => onChange({ ...trigger, type: k, ...(k !== 'on_booking' ? { apply_to_existing: undefined } : {}) })}>
+                <span className="trig-option-icon"><t.icon size={16} /></span>
+                <span><b>{t.label}</b><span className="muted small">{t.help}</span></span>
+                {trigger.type === k && <Check size={16} className="trig-option-check" />}
+              </button>
+            );
+          })}
         </div>
-      )}
-      <div className="info-box">
-        {trigger.type === 'on_booking' && 'Runs immediately when someone books one of the selected event types.'}
-        {trigger.type === 'before_event' && `Runs ${fmtDuration(trigger.offset_minutes)} before each booked event starts. If someone books later than that, this trigger is skipped for them.`}
-        {trigger.type === 'after_event' && `Runs ${trigger.offset_minutes ? `${fmtDuration(trigger.offset_minutes)} after` : 'when'} each event ends.`}
-        {trigger.type === 'on_cancel' && 'Runs when the invitee or you cancel a booking.'}
-        {' '}If a booking is cancelled, any unfinished run of this workflow stops automatically (except the cancel trigger).
       </div>
+
+      <div className={`field which-event${ready ? '' : ' need'}`}>
+        <label className="label">Which event is this for?</label>
+        {!ready && <div className="which-hint"><AlertTriangle size={14} /> Choose the event (or events) this trigger should watch.</div>}
+        <div className="event-pick">
+          <label className={`event-pick-row${trigger.all_events ? ' on' : ''}`}>
+            <input type="checkbox" checked={!!trigger.all_events}
+              onChange={(e) => onChange({ ...trigger, all_events: e.target.checked, event_type_ids: [] })} />
+            <span className="event-pick-dot all"><Layers size={11} /></span>
+            <span className="event-pick-name"><b>All event types</b><span className="muted small">Including ones you create later</span></span>
+          </label>
+          {events.map((ev) => (
+            <label key={ev.id} className={`event-pick-row${!trigger.all_events && ids.includes(ev.id) ? ' on' : ''}`}>
+              <input type="checkbox" checked={!trigger.all_events && ids.includes(ev.id)} onChange={() => toggle(ev.id)} />
+              <span className="event-pick-dot" style={{ background: ev.color }} />
+              <span className="event-pick-name">
+                <b>{ev.name}</b>
+                <span className="muted small">{ev.duration} min · {ev.kind === 'group' ? 'Group' : 'One-on-one'}{ev.active ? '' : ' · off'}</span>
+              </span>
+            </label>
+          ))}
+          {!events.length && <div className="muted small" style={{ padding: 10 }}>You have no event types yet. <Link to="/app/scheduling">Create one</Link>.</div>}
+        </div>
+      </div>
+
+      {trigger.type === 'on_booking' && (
+        <label className="row small" style={{ gap: 8, alignItems: 'flex-start', marginBottom: 14 }}>
+          <input type="checkbox" style={{ marginTop: 3 }} checked={!!trigger.apply_to_existing}
+            onChange={(e) => onChange({ ...trigger, apply_to_existing: e.target.checked || undefined })} />
+          <span>Also start for meetings that are already booked<br />
+            <span className="muted">Useful for reminders: when this workflow is switched on, upcoming meetings get it too.</span></span>
+        </label>
+      )}
+      <div className="info-box">{TRIGGERS[trigger.type].info}</div>
     </>
   );
 }
@@ -292,11 +345,13 @@ function StepEditor({ step, onChange, events, waAccounts, emailAccounts }) {
     );
   }
 
-  if (step.type === 'wait_until') {
+  if (step.type === 'wait_before' || step.type === 'wait_after') {
+    const before = step.type === 'wait_before';
+    const anchor = c.anchor || (before ? 'event_start' : 'event_end');
     return (
       <>
         <div className="row" style={{ flexWrap: 'wrap' }}>
-          <div className="field" style={{ width: 90 }}><label className="label">Amount</label>
+          <div className="field" style={{ width: 120 }}><label className="label">How long {before ? 'before' : 'after'}</label>
             <input className="input" type="number" min={0} value={c.amount} onChange={(e) => set({ amount: Math.max(0, +e.target.value) })} />
           </div>
           <div className="field" style={{ width: 120 }}><label className="label">&nbsp;</label>
@@ -304,18 +359,69 @@ function StepEditor({ step, onChange, events, waAccounts, emailAccounts }) {
               <option value="minutes">minutes</option><option value="hours">hours</option><option value="days">days</option>
             </select>
           </div>
-          <div className="field" style={{ width: 110 }}><label className="label">&nbsp;</label>
-            <select className="select" value={c.direction} onChange={(e) => set({ direction: e.target.value })}>
-              <option value="before">before</option><option value="after">after</option>
-            </select>
-          </div>
-          <div className="field" style={{ flex: 1 }}><label className="label">&nbsp;</label>
-            <select className="select" value={c.anchor} onChange={(e) => set({ anchor: e.target.value })}>
-              <option value="event_start">event starts</option><option value="event_end">event ends</option>
-            </select>
-          </div>
         </div>
-        <div className="info-box">Pauses until that moment. If it has already passed, the workflow continues immediately.</div>
+        <QuickPicks items={before ? BEFORE_PICKS : AFTER_PICKS}
+          isOn={(it) => Number(c.amount) === it.amount && (c.unit === it.unit || it.amount === 0)}
+          onPick={(it) => set({ amount: it.amount, unit: it.unit })} />
+        <div className="field"><label className="label">{before ? 'Before' : 'After'} the event…</label>
+          <select className="select" value={anchor} onChange={(e) => set({ anchor: e.target.value })}>
+            <option value="event_start">starts</option>
+            <option value="event_end">ends</option>
+          </select>
+        </div>
+        <IfPassedField value={c.if_passed ?? (before ? 'stop' : 'continue')} onChange={(v) => set({ if_passed: v })} />
+        <div className="info-box">
+          Waits until <b>{ACTIONS[step.type].summary({ ...c, anchor }).toLowerCase()}</b>, then continues with the next step.
+          {' '}If the meeting is rescheduled, this moves to the new time automatically.
+          {before && (c.if_passed ?? 'stop') === 'stop' ? ' Someone who books later than this gets no message from the steps below.' : ''}
+        </div>
+      </>
+    );
+  }
+
+  if (step.type === 'wait_until') {
+    const day = c.day || 'meeting_day';
+    const days = Number(c.days) || 1;
+    return (
+      <>
+        <div className="field">
+          <label className="label">Time</label>
+          <div className="time-pick">
+            <AlarmClock size={22} />
+            <input className="input time-input" type="time" value={c.time || '09:00'} onChange={(e) => e.target.value && set({ time: e.target.value })} />
+          </div>
+          <QuickPicks items={TIME_PICKS.map((t) => ({ label: time12(t), t }))} isOn={(it) => (c.time || '09:00') === it.t} onPick={(it) => set({ time: it.t })} />
+        </div>
+        <div className="field"><label className="label">On</label>
+          <select className="select" value={day} onChange={(e) => set({ day: e.target.value, ...(e.target.value === 'date' && !c.date ? { date: todayIso() } : {}) })}>
+            {Object.entries(WAIT_DAYS).map(([k, l]) => <option key={k} value={k}>{l}</option>)}
+          </select>
+        </div>
+        {(day === 'before_meeting' || day === 'after_meeting') && (
+          <div className="row" style={{ alignItems: 'center' }}>
+            <div className="field" style={{ width: 90 }}>
+              <input className="input" type="number" min={1} max={60} value={days} onChange={(e) => set({ days: Math.min(60, Math.max(1, +e.target.value || 1)) })} />
+            </div>
+            <div className="field muted small" style={{ flex: 1 }}>day{days > 1 ? 's' : ''} {day === 'before_meeting' ? 'before' : 'after'} the meeting</div>
+          </div>
+        )}
+        {day === 'date' && (
+          <div className="field"><label className="label">Date</label>
+            <input className="input" type="date" min={todayIso()} value={c.date || ''} onChange={(e) => set({ date: e.target.value })} />
+          </div>
+        )}
+        <div className="field"><label className="label">Time zone</label>
+          <select className="select" value={c.tz === 'host' ? 'host' : 'invitee'} onChange={(e) => set({ tz: e.target.value })}>
+            <option value="invitee">Invitee's time zone</option>
+            <option value="host">My time zone</option>
+          </select>
+        </div>
+        {day !== 'next' && <IfPassedField value={c.if_passed ?? 'stop'} onChange={(v) => set({ if_passed: v })} />}
+        <div className="info-box">
+          Waits until <b>{waitUntilText({ ...c, day, days })}</b>, then continues with the next step.
+          {day === 'next' && ' That is today if the time has not passed yet when this step is reached, otherwise tomorrow.'}
+          {['meeting_day', 'before_meeting', 'after_meeting'].includes(day) && ' If the meeting is rescheduled, this moves with it.'}
+        </div>
       </>
     );
   }
@@ -384,11 +490,9 @@ export default function WorkflowBuilder() {
   const [emailAccounts, setEmailAccounts] = useState([]);
   const [sel, setSel] = useState(null);          // {kind:'trigger'|'step', index}
   const [picker, setPicker] = useState(null);    // {kind:'action', at} | {kind:'trigger'}
-  const [etOpen, setEtOpen] = useState(false);
   const [dirty, setDirty] = useState(false);
   const [err, setErr] = useState('');
   const [busy, setBusy] = useState(false);
-  const etRef = useClickOutside(useCallback(() => setEtOpen(false), []));
 
   useEffect(() => {
     api('/event-types').then(setEvents);
@@ -398,7 +502,9 @@ export default function WorkflowBuilder() {
       const recipe = RECIPES.find((r) => r.key === sp.get('recipe'));
       setWf({ ...blankWorkflow(), ...(recipe ? recipe.build() : {}) });
       setDirty(!!recipe);
-      if (!recipe) setPicker({ kind: 'action', at: 0 });
+      // start with the trigger: pick one, then say which event it is for
+      if (recipe) setSel({ kind: 'trigger', index: 0 });
+      else setPicker({ kind: 'trigger' });
     } else {
       api(`/workflows/${id}`).then(setWf).catch((e) => setErr(e.message));
     }
@@ -430,7 +536,14 @@ export default function WorkflowBuilder() {
   };
 
   const save = async () => {
-    setErr(''); setBusy(true);
+    setErr('');
+    const missing = wf.triggers.findIndex((t) => !triggerReady(t));
+    if (!wf.triggers.length) { setPicker({ kind: 'trigger' }); return setErr('Choose a trigger first.'); }
+    if (missing >= 0) {
+      setSel({ kind: 'trigger', index: missing });
+      return setErr(`Trigger "${TRIGGERS[wf.triggers[missing].type].label}": choose which event it is for.`);
+    }
+    setBusy(true);
     try {
       const saved = await api(isNew ? '/workflows' : `/workflows/${id}`, { method: isNew ? 'POST' : 'PUT', body: wf });
       setWf(saved); setDirty(false);
@@ -441,7 +554,9 @@ export default function WorkflowBuilder() {
 
   const actionGroups = Object.entries(ACTIONS).reduce((g, [k, m]) => ({ ...g, [m.group]: [...(g[m.group] || []), [k, m]] }), {});
   const selected = sel?.kind === 'step' ? wf.steps[sel.index] : sel?.kind === 'trigger' ? wf.triggers[sel.index] : null;
-  const etLabel = wf.apply_all ? 'All event types' : `${wf.event_type_ids.length} event type${wf.event_type_ids.length === 1 ? '' : 's'}`;
+  const usedTypes = wf.triggers.map((t) => t.type);
+  const freeTypes = Object.keys(TRIGGERS).filter((k) => !usedTypes.includes(k));
+  const removeTrigger = (i) => { update({ triggers: wf.triggers.filter((_, j) => j !== i) }); setSel(null); };
 
   return (
     <div className="builder">
@@ -451,23 +566,6 @@ export default function WorkflowBuilder() {
         <input className="builder-name" value={wf.name} onChange={(e) => update({ name: e.target.value })} aria-label="Workflow name" />
         {dirty && <span className="badge amber">Unsaved</span>}
         <div className="spacer" />
-        <div className="menu-wrap" ref={etRef}>
-          <button className="btn btn-sm" onClick={() => setEtOpen((o) => !o)}>Applies to: {etLabel} <ChevronDown size={14} /></button>
-          {etOpen && (
-            <div className="menu" style={{ minWidth: 260, padding: 10 }}>
-              <label className="row small" style={{ gap: 8, marginBottom: 8 }}>
-                <input type="checkbox" checked={wf.apply_all} onChange={(e) => update({ apply_all: e.target.checked })} /> All event types (incl. future)
-              </label>
-              {!wf.apply_all && events.map((ev) => (
-                <label key={ev.id} className="row small" style={{ gap: 8, padding: '4px 0' }}>
-                  <input type="checkbox" checked={wf.event_type_ids.includes(ev.id)}
-                    onChange={(e) => update({ event_type_ids: e.target.checked ? [...wf.event_type_ids, ev.id] : wf.event_type_ids.filter((x) => x !== ev.id) })} />
-                  <span style={{ width: 9, height: 9, borderRadius: 5, background: ev.color }} /> {ev.name}
-                </label>
-              ))}
-            </div>
-          )}
-        </div>
         <label className="row small" style={{ gap: 8 }}>
           <span className="switch"><input type="checkbox" checked={!!wf.active} onChange={(e) => update({ active: e.target.checked })} /><span /></span>
           {wf.active ? 'Active' : 'Off'}
@@ -486,22 +584,26 @@ export default function WorkflowBuilder() {
               <div className="trigger-chips">
                 {wf.triggers.map((t, i) => {
                   const m = TRIGGERS[t.type];
+                  const ev = triggerEvents(t, events);
                   return (
-                    <div key={i} className={`trigger-chip${sel?.kind === 'trigger' && sel.index === i ? ' on' : ''}`} onClick={() => setSel({ kind: 'trigger', index: i })}>
+                    <div key={i} className={`trigger-chip${sel?.kind === 'trigger' && sel.index === i ? ' on' : ''}${ev ? '' : ' warn'}`}
+                      onClick={() => setSel({ kind: 'trigger', index: i })} title={describeTrigger(t, events)}>
                       <m.icon size={14} color={m.color} />
                       <span>{m.label}</span>
-                      {(t.type === 'before_event' || t.type === 'after_event') && <span className="muted small">· {fmtDuration(t.offset_minutes)}</span>}
-                      {wf.triggers.length > 1 && (
-                        <button className="chip-x" title="Remove trigger"
-                          onClick={(e) => { e.stopPropagation(); update({ triggers: wf.triggers.filter((_, j) => j !== i) }); setSel(null); }}>
-                          <Trash2 size={13} />
-                        </button>
-                      )}
+                      {ev ? <span className="muted small">· {ev}</span> : <span className="chip-warn"><AlertTriangle size={12} /> choose event</span>}
+                      <button className="chip-x" title="Remove trigger" onClick={(e) => { e.stopPropagation(); removeTrigger(i); }}>
+                        <Trash2 size={13} />
+                      </button>
                     </div>
                   );
                 })}
+                {!wf.triggers.length && (
+                  <button className="trigger-empty" onClick={() => setPicker({ kind: 'trigger' })}><Plus size={14} /> Choose a trigger</button>
+                )}
               </div>
-              <button className="trigger-plus" title="Add trigger" onClick={() => setPicker({ kind: 'trigger' })}><Plus size={16} /></button>
+              {wf.triggers.length > 0 && freeTypes.length > 0 && (
+                <button className="trigger-plus" title="Add trigger" onClick={() => setPicker({ kind: 'trigger' })}><Plus size={16} /></button>
+              )}
             </div>
 
             {wf.steps.length === 0 ? (
@@ -554,19 +656,23 @@ export default function WorkflowBuilder() {
                 : <span className="picker-icon" style={{ background: '#fff4d6', color: '#b26b00' }}><Zap size={18} /></span>}
               <div style={{ flex: 1 }}>
                 <div style={{ fontWeight: 700, fontSize: 16 }}>{sel.kind === 'step' ? ACTIONS[selected.type].label : 'Trigger'}</div>
-                <div className="muted small">{sel.kind === 'step' ? `Step ${sel.index + 1} of ${wf.steps.length}` : TRIGGERS[selected.type].describe(selected)}</div>
+                <div className="muted small">{sel.kind === 'step' ? `Step ${sel.index + 1} of ${wf.steps.length}` : describeTrigger(selected, events)}</div>
               </div>
               <button className="icon-btn" onClick={() => setSel(null)}><X size={18} /></button>
             </div>
             {sel.kind === 'trigger'
-              ? <TriggerEditor trigger={selected} onChange={(t) => setTrigger(sel.index, t)} />
+              ? <TriggerEditor trigger={selected} onChange={(t) => setTrigger(sel.index, t)} events={events} usedTypes={usedTypes} />
               : <StepEditor key={selected.id} step={selected} onChange={(s) => setStep(sel.index, s)} events={events} waAccounts={waAccounts} emailAccounts={emailAccounts} />}
             <div className="row" style={{ marginTop: 20, borderTop: '1px solid var(--border-soft)', paddingTop: 14 }}>
               {sel.kind === 'step'
                 ? <button className="btn btn-sm btn-danger" onClick={() => removeStep(sel.index)}><Trash2 /> Delete step</button>
-                : wf.triggers.length > 1 && <button className="btn btn-sm btn-danger" onClick={() => { update({ triggers: wf.triggers.filter((_, j) => j !== sel.index) }); setSel(null); }}><Trash2 /> Remove trigger</button>}
+                : <button className="btn btn-sm btn-danger" onClick={() => removeTrigger(sel.index)}><Trash2 /> Remove trigger</button>}
               <div className="spacer" />
-              <button className="btn btn-sm btn-primary" onClick={() => setSel(null)}><Check /> Done</button>
+              <button className="btn btn-sm btn-primary" disabled={sel.kind === 'trigger' && !triggerReady(selected)}
+                title={sel.kind === 'trigger' && !triggerReady(selected) ? 'Choose which event first' : ''}
+                onClick={() => { setSel(null); if (sel.kind === 'trigger' && !wf.steps.length) setPicker({ kind: 'action', at: 0 }); }}>
+                <Check /> Done
+              </button>
             </div>
           </aside>
         )}
@@ -576,12 +682,13 @@ export default function WorkflowBuilder() {
         <Picker title="Add an action" groups={actionGroups} onClose={() => setPicker(null)} onPick={(type) => addStep(type, picker.at)} />
       )}
       {picker?.kind === 'trigger' && (
-        <Picker title="Add a trigger" groups={{ 'Booking events': Object.entries(TRIGGERS).map(([k, t]) => [k, { ...t, help: t.describe({ offset_minutes: 60 }) }]) }}
+        <Picker title={wf.triggers.length ? 'Add another trigger' : 'Start this workflow when…'}
+          groups={{ 'Booking events': freeTypes.map((k) => [k, TRIGGERS[k]]) }}
           onClose={() => setPicker(null)}
           onPick={(type) => {
-            update({ triggers: [...wf.triggers, { type, offset_minutes: type === 'before_event' ? 60 : 0 }] });
+            update({ triggers: [...wf.triggers, newTrigger(type)] });
             setPicker(null);
-            setSel({ kind: 'trigger', index: wf.triggers.length });
+            setSel({ kind: 'trigger', index: wf.triggers.length }); // the drawer then asks which event
           }} />
       )}
     </div>
