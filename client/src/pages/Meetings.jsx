@@ -26,6 +26,23 @@ function Reminders({ booking, tz }) {
   );
 }
 
+/** What the invitee answered on the event's booking form. */
+function Answers({ json }) {
+  let list = [];
+  try { list = JSON.parse(json || '[]') || []; } catch { /* none */ }
+  if (!list.length) return null;
+  const show = (a) => (a.type === 'checkbox' ? (a.value ? 'Yes' : 'No') : Array.isArray(a.value) ? a.value.join(', ') : a.value);
+  return (
+    <div className="answers-list small">
+      <b>Booking form answers</b>
+      {list.map((a) => (
+        <div key={a.id}><span className="muted">{a.label}{/[?:]$/.test(a.label) ? '' : ':'}</span>{' '}
+          {a.type === 'url' ? <a href={a.value} target="_blank" rel="noreferrer">{a.value}</a> : show(a)}</div>
+      ))}
+    </div>
+  );
+}
+
 export default function Meetings() {
   const { user } = useAuth();
   const toast = useToast();
@@ -82,6 +99,7 @@ export default function Meetings() {
                       <div className="small muted">Location: {locationLabel(b.location_type)} {b.location_value}</div>
                       <div className="small muted">Invitee time zone: {b.invitee_timezone}</div>
                       {b.notes && <div className="small"><b>Notes:</b> {b.notes}</div>}
+                      <Answers json={b.answers} />
                       {b.previous_start_utc && (
                         <div className="small muted">
                           Rescheduled by {b.rescheduled_by || 'invitee'} from {fmt(b.previous_start_utc, tz, { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' })}

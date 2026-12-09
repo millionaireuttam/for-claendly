@@ -152,10 +152,21 @@ Setup (sync stays off until both `.env` values are set):
 4. Put that hash in place of `__SECRET_SHA256__` in [`supabase/functions/slotly-auth/index.ts`](supabase/functions/slotly-auth/index.ts). Deploy the function with JWT verification **off**, because it checks the secret itself: `supabase functions deploy slotly-auth --no-verify-jwt`.
 5. Set `SUPABASE_URL=https://<project-ref>.supabase.co` in `.env`, then run `scripts\update-app.cmd`.
 
+### Booking form (per event)
+Open an event and click **Booking form**, next to One-on-one / Group. There you choose the questions invitees answer when they book that event. Other events keep their own forms.
+- Answer types: short answer, paragraph, email, phone number, number, a yes/no checkbox (e.g. "I agree to…"), checkboxes (pick many), radio buttons (pick one), dropdown, date, link/URL.
+- Each question can be required. Choice questions have their own options. Questions can be reordered, duplicated and removed.
+- Built-in fields:
+  - **Name** and **Email** are always asked.
+  - **WhatsApp number** and **Notes** can be relabelled or removed. If a WhatsApp workflow needs the number, the page still asks for it.
+- The server checks every answer: required questions, valid email, phone, URL and date, and options from the list only.
+- Answers are saved on the booking with the question's label at the time. Meetings → Details shows them.
+- In messages, use `{{answers}}` (one "Question: answer" per line). Webhooks get `booking.answers`. Supabase stores them in `bookings.answers` (jsonb).
+
 ### Template variables
 `invitee_name`, `invitee_first_name`, `invitee_email`, `invitee_phone`, `event_name`, `event_date`, `event_time`,
 `event_end_time`, `event_duration`, `timezone`, `location`, `host_name`, `host_email`, `notes`, `cancel_link`, `reschedule_link`,
-`previous_event_date`, `previous_event_time` (the time before the latest reschedule), `booking_page`
+`previous_event_date`, `previous_event_time` (the time before the latest reschedule), `booking_page`, `answers` (booking form answers)
 
 ## Structure
 ```

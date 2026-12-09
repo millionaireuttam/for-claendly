@@ -1,6 +1,7 @@
 import { q, newStepId } from './db.js';
 import { fmt, zonedParts, zonedToUtc } from './tz.js';
 import { resolveSmtp, resolveWa, sendEmail, sendWhatsApp } from './notify.js';
+import { answersText } from './forms.js';
 
 /* =====================================================================
  * Workflow engine
@@ -84,6 +85,7 @@ export function buildVars(booking, et, host, recipient = 'invitee') {
     host_name: host.name,
     host_email: host.email,
     notes: booking.notes || '',
+    answers: answersText(booking.answers),
     cancel_link: `${APP_URL()}/booking/${booking.cancel_token}`,
     reschedule_link: `${APP_URL()}/booking/${booking.cancel_token}/reschedule`,
     previous_event_date: booking.previous_start_utc
@@ -337,6 +339,7 @@ async function runWebhook(step, ctx, w, run) {
       invitee_timezone: ctx.booking.invitee_timezone, notes: ctx.booking.notes,
       previous_start_utc: ctx.booking.previous_start_utc || null, reschedule_count: ctx.booking.reschedule_count || 0,
       cancel_reason: ctx.booking.cancel_reason || null,
+      answers: J(ctx.booking.answers),
     },
     event_type: { id: ctx.et.id, name: ctx.et.name, slug: ctx.et.slug, kind: ctx.et.kind, duration: ctx.et.duration },
     host: { name: ctx.host.name, email: ctx.host.email },

@@ -290,6 +290,10 @@ addColumn('bookings', 'reschedule_count', 'INTEGER NOT NULL DEFAULT 0');
 addColumn('bookings', 'rescheduled_by', 'TEXT');                       // invitee | host
 addColumn('bookings', 'reschedule_reason', 'TEXT');
 
+/* ---------- Booking form: questions per event, answers per booking (server/forms.js) ---------- */
+addColumn('event_types', 'booking_form', 'TEXT');   // JSON [{id,type,label,required,options,...}]; NULL = default form
+addColumn('bookings', 'answers', 'TEXT');           // JSON [{id,label,type,value}]
+
 /* ---------- Triggers: Event booked / Meeting cancelled / Meeting rescheduled ----------
  * Each trigger now says which event types it is for ({all_events, event_type_ids}).
  * The old "Before event starts" / "After event ends" triggers become

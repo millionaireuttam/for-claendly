@@ -1,9 +1,10 @@
 import { useEffect, useState } from 'react';
 import { useNavigate, useParams, useSearchParams, Link } from 'react-router-dom';
-import { ArrowLeft, User, Users, Clock, MapPin, CalendarClock, Globe } from 'lucide-react';
+import { ArrowLeft, User, Users, Clock, MapPin, CalendarClock, Globe, ClipboardList } from 'lucide-react';
 import { api, LOCATION_OPTIONS, locationLabel, summarizeAvailability } from '../api.js';
 import { WeeklyHours, DateOverrides } from '../components/HoursEditor.jsx';
 import { useAuth, useToast } from '../App.jsx';
+import { BookingFormModal, customCount, defaultForm } from '../components/BookingForm.jsx';
 
 const COLORS = ['#8247f5', '#0ae8f0', '#17e885', '#ccf000', '#ffa600', '#ff4f00', '#e55cff', '#006bff'];
 
@@ -12,6 +13,7 @@ const blank = (kind) => ({
   location_type: 'google_meet', location_value: '', color: kind === 'group' ? '#0ae8f0' : '#8247f5',
   buffer_before: 0, buffer_after: 0, min_notice_minutes: 240, max_days_ahead: 60, slot_interval: '', active: true,
   availability_mode: 'default', weekly_hours: [], date_overrides: [], date_range_start: '', date_range_end: '',
+  booking_form: defaultForm(),
 });
 
 const LOCATION_HINT = {
@@ -33,6 +35,7 @@ export default function EventTypeEditor() {
   const [err, setErr] = useState('');
   const [busy, setBusy] = useState(false);
   const [defaults, setDefaults] = useState([]);
+  const [formOpen, setFormOpen] = useState(false);
   useEffect(() => { api('/availability').then((a) => setDefaults(a.rules)); }, []);
 
   useEffect(() => {
@@ -64,12 +67,21 @@ export default function EventTypeEditor() {
       <form className="editor" onSubmit={save}>
         <div className="panel panel-pad">
           <div className="section-title">Event type</div>
-          <div className="field">
+          <div className="field row" style={{ gap: 10, flexWrap: 'wrap' }}>
             <div className="seg">
               <button type="button" className={f.kind === 'one_on_one' ? 'on' : ''} onClick={() => setF({ ...f, kind: 'one_on_one', max_invitees: 1 })}><User size={14} /> One-on-one</button>
               <button type="button" className={f.kind === 'group' ? 'on' : ''} onClick={() => setF({ ...f, kind: 'group', max_invitees: Math.max(2, f.max_invitees || 10) })}><Users size={14} /> Group</button>
             </div>
+            <button type="button" className="btn form-btn" onClick={() => setFormOpen(true)} title="Questions invitees answer when booking this event">
+              <ClipboardList size={15} /> Booking form
+              <span className="badge blue">{customCount(f.booking_form) ? `${customCount(f.booking_form)} question${customCount(f.booking_form) > 1 ? 's' : ''}` : 'Default'}</span>
+            </button>
           </div>
+          {formOpen && (
+            <BookingFormModal form={f.booking_form} eventName={f.name}
+              onClose={() => setFormOpen(false)}
+              onApply={(form) => { set('booking_form', form); setFormOpen(false); toast('Booking form updated — save the event to keep it'); }} />
+          )}
           <div className="field"><label className="label">Event name</label><input className="input" {...inp('name')} placeholder="e.g. Onboarding Call" required /></div>
           <div className="grid-2">
             <div className="field">
@@ -175,6 +187,9 @@ export default function EventTypeEditor() {
           <div className="info-line"><CalendarClock /> {summarizeAvailability(f.availability_mode === 'custom' ? f.weekly_hours : defaults)}</div>
           {f.date_overrides.length > 0 && <div className="small muted" style={{ marginBottom: 10 }}>+ {f.date_overrides.length} date-specific change(s)</div>}
           {f.description && <p className="muted" style={{ whiteSpace: 'pre-wrap' }}>{f.description}</p>}
+          <div className="info-line" style={{ cursor: 'pointer' }} onClick={() => setFormOpen(true)}>
+            <ClipboardList /> {(f.booking_form || defaultForm()).length} question{(f.booking_form || defaultForm()).length > 1 ? 's' : ''} on the booking form
+          </div>
         </div>
       </form>
     </div>

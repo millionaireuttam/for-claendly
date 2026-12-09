@@ -421,3 +421,28 @@ button, input, select, textarea { font: inherit; color: inherit; }
 .spin { animation: spin 1s linear infinite; vertical-align: -2px; }
 @keyframes spin { to { transform: rotate(360deg); } }
 @media (max-width: 860px) { .tpl-builder { grid-template-columns: 1fr; } .stat-row { grid-template-columns: repeat(3, 1fr); } }
+
+/* ---------- Booking form builder ---------- */
+.form-btn .badge { margin-left: 2px; }
+.form-modal { width: 1040px; }
+.form-modal h2 { display: flex; align-items: center; gap: 8px; }
+.form-builder { display: grid; grid-template-columns: minmax(0, 1fr) 380px; gap: 20px; align-items: start; }
+.form-preview { border: 1px solid var(--border-soft); border-radius: 10px; padding: 18px; background: #fafbfc; position: sticky; top: 0; }
+.form-preview .field { margin-bottom: 14px; }
+.q-card { border: 1px solid var(--border); border-radius: 10px; padding: 12px 14px; margin-bottom: 10px; background: #fff; }
+.q-head { display: flex; align-items: center; gap: 2px; margin-bottom: 8px; }
+.q-head .icon-btn:disabled { opacity: .3; cursor: default; }
+.q-type { display: inline-flex; align-items: center; gap: 6px; font-size: 12px; font-weight: 700; color: var(--blue); text-transform: uppercase; letter-spacing: .02em; }
+.q-options { display: flex; flex-direction: column; gap: 6px; margin-bottom: 10px; }
+.q-options .icon-btn:disabled { opacity: .3; }
+.q-add-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(170px, 1fr)); gap: 8px; }
+.q-add { display: flex; align-items: center; gap: 8px; border: 1px dashed var(--border); background: #fff; border-radius: 8px; padding: 9px 10px; cursor: pointer; font-weight: 600; font-size: 13px; text-align: left; }
+.q-add:hover { border-color: var(--blue); color: var(--blue); background: var(--blue-soft); }
+.choice-list { display: flex; flex-direction: column; gap: 8px; }
+.check-row { display: flex; align-items: flex-start; gap: 9px; cursor: pointer; line-height: 1.4; }
+.check-row input { margin-top: 3px; width: 16px; height: 16px; accent-color: var(--blue); flex-shrink: 0; }
+.answers-list { display: flex; flex-direction: column; gap: 4px; margin-top: 4px; padding: 10px 12px; background: #f7f9fc; border-radius: 8px; }
+@media (max-width: 900px) {
+  .form-builder { grid-template-columns: 1fr; }
+  .form-preview { position: static; }
+}

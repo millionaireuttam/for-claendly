@@ -4,7 +4,7 @@ import { CalendarCheck, CalendarX, CalendarSync, MessageCircle, Mail, Timer, Cal
 export const VARIABLES = [
   'invitee_name', 'invitee_first_name', 'invitee_email', 'invitee_phone', 'event_name', 'event_date', 'event_time',
   'event_end_time', 'event_duration', 'timezone', 'location', 'host_name', 'host_email', 'notes', 'cancel_link', 'reschedule_link',
-  'previous_event_date', 'previous_event_time', 'booking_page',
+  'previous_event_date', 'previous_event_time', 'booking_page', 'answers',
 ];
 
 export const SAMPLE_VARS = {
@@ -14,6 +14,7 @@ export const SAMPLE_VARS = {
   host_name: 'Bill Max', host_email: 'bill@example.com', notes: 'Looking forward to it', cancel_link: 'https://slotly.app/booking/abc123',
   reschedule_link: 'https://slotly.app/booking/abc123/reschedule', previous_event_date: 'Friday, December 4, 2026', previous_event_time: '3:00 PM',
   booking_page: 'https://slotly.app/bill/onboarding-call',
+  answers: 'Company: Acme Ltd\nTeam size: 11-50\nTopics: Pricing, Integrations',
 };
 
 export const renderSample = (tpl) => String(tpl || '').replace(/\{\{\s*(\w+)\s*\}\}/g, (m, k) => SAMPLE_VARS[k] ?? m);

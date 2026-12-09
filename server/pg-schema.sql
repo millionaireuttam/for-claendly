@@ -51,6 +51,7 @@ CREATE TABLE IF NOT EXISTS event_types (
   date_overrides text NOT NULL DEFAULT '[]',
   date_range_start text,
   date_range_end text,
+  booking_form text,
   UNIQUE (user_id, slug)
 );
 
@@ -74,7 +75,8 @@ CREATE TABLE IF NOT EXISTS bookings (
   rescheduled_at text,
   reschedule_count integer NOT NULL DEFAULT 0,
   rescheduled_by text,
-  reschedule_reason text
+  reschedule_reason text,
+  answers text
 );
 CREATE INDEX IF NOT EXISTS idx_bookings_user_start ON bookings(user_id, start_utc);
 CREATE INDEX IF NOT EXISTS idx_bookings_event ON bookings(event_type_id);

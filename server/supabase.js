@@ -126,6 +126,7 @@ const ROW_TABLES = {
       status: b.status, cancel_reason: b.cancel_reason, cancelled_by: b.cancelled_by, created_at: toIso(b.created_at),
       previous_start_at: toIso(b.previous_start_utc), rescheduled_at: toIso(b.rescheduled_at),
       reschedule_count: b.reschedule_count || 0, rescheduled_by: b.rescheduled_by || null, reschedule_reason: b.reschedule_reason || null,
+      answers: (() => { try { return JSON.parse(b.answers || '[]'); } catch { return []; } })(),
     }),
   },
   scheduled_messages: {

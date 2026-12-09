@@ -25,7 +25,7 @@ app.use('/api', whatsappRoutes);
 app.use('/api', (req, res) => res.status(404).json({ error: 'Not found' }));
 
 // Serve the built React app (local server; on Vercel the CDN serves it)
-const dist = join(dirname(fileURLToPath(import.meta.url)), '..', 'client', 'dist');
+const dist = process.env.CLIENT_DIST || join(dirname(fileURLToPath(import.meta.url)), '..', 'client', 'dist');
 if (existsSync(dist)) {
   app.use(express.static(dist));
   app.use((req, res, next) => (req.method === 'GET' ? res.sendFile(join(dist, 'index.html')) : next()));

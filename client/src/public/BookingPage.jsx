@@ -2,6 +2,7 @@ import { useEffect, useMemo, useState } from 'react';
 import { useParams, Link } from 'react-router-dom';
 import { Clock, MapPin, Users, ChevronLeft, ChevronRight, ArrowLeft, Check, CalendarDays, Globe, RefreshCcw } from 'lucide-react';
 import { api, browserTz, fmt, ALL_TIMEZONES } from '../api.js';
+import { FormFields } from '../components/BookingForm.jsx';
 
 const dateKey = (d, tz) => new Intl.DateTimeFormat('en-CA', { timeZone: tz, year: 'numeric', month: '2-digit', day: '2-digit' }).format(new Date(d));
 const DOW = ['SUN', 'MON', 'TUE', 'WED', 'THU', 'FRI', 'SAT'];
@@ -31,7 +32,7 @@ export default function BookingPage({ singleUse, reschedule }) {
   const [day, setDay] = useState(null);
   const [slot, setSlot] = useState(null);
   const [step, setStep] = useState('pick'); // pick | form | done
-  const [form, setForm] = useState({ name: '', email: '', phone: '', notes: '' });
+  const [form, setForm] = useState({ name: '', email: '', phone: '', notes: '', answers: {} });
   const [busy, setBusy] = useState(false);
   const [formErr, setFormErr] = useState('');
   const [booked, setBooked] = useState(null);
@@ -230,14 +231,7 @@ export default function BookingPage({ singleUse, reschedule }) {
             <form onSubmit={submit} style={{ maxWidth: 460 }}>
               <h2>Enter Details</h2>
               {formErr && <div className="error-box">{formErr}</div>}
-              <div className="field"><label className="label">Name *</label><input className="input" required value={form.name} onChange={(e) => setForm({ ...form, name: e.target.value })} /></div>
-              <div className="field"><label className="label">Email *</label><input className="input" type="email" required value={form.email} onChange={(e) => setForm({ ...form, email: e.target.value })} /></div>
-              <div className="field">
-                <label className="label">WhatsApp number {event.requires_phone ? '*' : '(optional)'}</label>
-                <input className="input" type="tel" required={event.requires_phone} placeholder="+91 98765 43210" value={form.phone} onChange={(e) => setForm({ ...form, phone: e.target.value })} />
-                <div className="hint">Include country code. We'll send your reminders on WhatsApp.</div>
-              </div>
-              <div className="field"><label className="label">Please share anything that will help prepare for our meeting.</label><textarea className="textarea" value={form.notes} onChange={(e) => setForm({ ...form, notes: e.target.value })} /></div>
+              <FormFields form={event.form} values={form} onChange={setForm} requiresPhone={event.requires_phone} />
               <button className="btn btn-primary" style={{ padding: '12px 24px' }} disabled={busy}>{busy ? 'Scheduling…' : 'Schedule Event'}</button>
             </form>
           )}

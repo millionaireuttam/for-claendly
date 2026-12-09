@@ -6,6 +6,7 @@ import { isValidTz } from './tz.js';
 import { onBookingCreated, onBookingCancelled, onBookingRescheduled, processDueMessages, parseWorkflow, workflowAppliesTo, LOCATION_LABELS } from './workflows.js';
 import { userIdFromRequest } from './auth.js';
 import { background } from './bg.js';
+import { formFor, readAnswers } from './forms.js';
 
 const r = Router();
 const bad = (res, msg, code = 400) => res.status(code).json({ error: msg });
@@ -23,7 +24,7 @@ const eventInfo = async (et) => ({
   id: et.id, name: et.name, slug: et.slug, description: et.description, duration: et.duration, kind: et.kind,
   max_invitees: et.max_invitees, location_type: et.location_type, location_label: LOCATION_LABELS[et.location_type],
   location_value: ['in_person', 'phone'].includes(et.location_type) ? et.location_value : '',
-  color: et.color, requires_phone: await requiresPhone(et),
+  color: et.color, requires_phone: await requiresPhone(et), form: formFor(et),
 });
 
 r.get('/u/:username', async (req, res) => {
@@ -66,7 +67,7 @@ r.post('/event/:id/book', async (req, res) => {
   const et = await q.get('SELECT * FROM event_types WHERE id = ?', req.params.id);
   if (!et) return bad(res, 'Not found', 404);
   const host = await q.get('SELECT * FROM users WHERE id = ?', et.user_id);
-  const { start, name, email, phone, notes, timezone, token } = req.body || {};
+  const { start, timezone, token } = req.body || {};
 
   let link = null;
   if (token) {
@@ -74,9 +75,9 @@ r.post('/event/:id/book', async (req, res) => {
     if (!link || link.booking_id) return bad(res, 'This single-use link is no longer valid.', 410);
   } else if (!et.active) return bad(res, 'This event is not available.', 404);
 
-  if (!name?.trim() || !/^\S+@\S+\.\S+$/.test(email || '')) return bad(res, 'Please enter your name and a valid email.');
-  if ((await requiresPhone(et)) && (phone || '').replace(/\D/g, '').length < 8)
-    return bad(res, 'Please enter your WhatsApp number with country code.');
+  let filled;
+  try { filled = readAnswers(et, req.body, { requiresPhone: await requiresPhone(et) }); } catch (e) { return bad(res, e.message); }
+  const { name, email, phone, notes } = filled;
 
   const t = Date.parse(start);
   if (!t) return bad(res, 'Invalid time');
@@ -93,11 +94,11 @@ r.post('/event/:id/book', async (req, res) => {
         throw new Error('You are already registered for this session.');
       const cancel_token = randomBytes(16).toString('base64url');
       const { id } = (await q.run(
-        `INSERT INTO bookings (event_type_id, user_id, invitee_name, invitee_email, invitee_phone, invitee_timezone, notes, start_utc, end_utc, cancel_token)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        `INSERT INTO bookings (event_type_id, user_id, invitee_name, invitee_email, invitee_phone, invitee_timezone, notes, start_utc, end_utc, cancel_token, answers)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
         et.id, host.id, name.trim(), email.trim().toLowerCase(), phone?.trim() || null,
         isValidTz(timezone) ? timezone : host.timezone, notes || null,
-        new Date(t).toISOString(), new Date(t + et.duration * 60000).toISOString(), cancel_token));
+        new Date(t).toISOString(), new Date(t + et.duration * 60000).toISOString(), cancel_token, JSON.stringify(filled.answers)));
       if (link) await q.run('UPDATE single_use_links SET booking_id = ? WHERE id = ?', id, link.id);
       return await q.get('SELECT * FROM bookings WHERE id = ?', id);
     });

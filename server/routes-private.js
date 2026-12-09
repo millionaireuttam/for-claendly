@@ -8,6 +8,7 @@ import { resolveSmtp, resolveWa } from './notify.js';
 import { parseWorkflow, rescheduleWorkflow, onBookingCancelled, processDueMessages, validateFlow } from './workflows.js';
 import { onSignup, onLogin, onLoginFailed, onProfileChanged, supabaseStatus } from './supabase.js';
 import { background } from './bg.js';
+import { normalizeForm, formFor } from './forms.js';
 
 export const RESERVED = new Set(['app', 'api', 'login', 'signup', 'd', 'booking', 'assets', 'admin', 'static']);
 const slugify = (s) => String(s || '').toLowerCase().trim().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 60);
@@ -107,6 +108,7 @@ export const parseEvent = (e) => e && {
   ...e,
   weekly_hours: asArr(e.weekly_hours),
   date_overrides: asArr(e.date_overrides),
+  booking_form: formFor(e),
 };
 
 async function eventFields(body, userId, id) {
@@ -128,6 +130,7 @@ async function eventFields(body, userId, id) {
     min_notice_minutes: Math.max(0, int(b.min_notice_minutes, 240)), max_days_ahead: Math.max(1, int(b.max_days_ahead, 60)),
     slot_interval: b.slot_interval ? Math.max(5, int(b.slot_interval)) : null,
     active: b.active === undefined ? 1 : b.active ? 1 : 0,
+    booking_form: JSON.stringify(normalizeForm(b.booking_form)),
     ...availabilityFields(b),
   };
 }
