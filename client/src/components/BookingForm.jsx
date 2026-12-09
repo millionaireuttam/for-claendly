@@ -12,7 +12,7 @@ export const FIELD_TYPES = {
   email: { label: 'Email', icon: Mail },
   phone: { label: 'Phone number', icon: Phone },
   number: { label: 'Number', icon: Hash },
-  checkbox: { label: 'Checkbox (yes / no)', icon: SquareCheck },
+  checkbox: { label: 'Checkbox (yes / no)', icon: SquareCheck, hidden: true },
   checkboxes: { label: 'Checkboxes (pick many)', icon: ListChecks },
   radio: { label: 'Radio buttons (pick one)', icon: CircleDot },
   dropdown: { label: 'Dropdown', icon: SquareChevronDown },
@@ -140,7 +140,7 @@ function QuestionCard({ q, i, total, onChange, onMove, onCopy, onRemove }) {
             const type = e.target.value;
             onChange({ ...q, type, options: CHOICE.includes(type) ? (opts.length ? opts : ['Option 1', 'Option 2']) : undefined });
           }}>
-            {Object.entries(FIELD_TYPES).map(([k, t]) => <option key={k} value={k}>{t.label}</option>)}
+            {Object.entries(FIELD_TYPES).filter(([k, t]) => !t.hidden || k === q.type).map(([k, t]) => <option key={k} value={k}>{t.label}</option>)}
           </select>
         </div>
       )}
@@ -221,7 +221,7 @@ export function BookingFormModal({ form, eventName, requiresPhone, onApply, onCl
             ))}
             <div className="section-title" style={{ marginTop: 18 }}>Add a question</div>
             <div className="q-add-grid">
-              {Object.entries(FIELD_TYPES).map(([k, t]) => (
+              {Object.entries(FIELD_TYPES).filter(([, t]) => !t.hidden).map(([k, t]) => (
                 <button type="button" key={k} className="q-add" onClick={() => add(k)}><t.icon size={15} /> {t.label}</button>
               ))}
             </div>

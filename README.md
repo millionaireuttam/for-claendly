@@ -154,7 +154,7 @@ Setup (sync stays off until both `.env` values are set):
 
 ### Booking form (per event)
 Open an event and click **Booking form**, next to One-on-one / Group. There you choose the questions invitees answer when they book that event. Other events keep their own forms.
-- Answer types: short answer, paragraph, email, phone number, number, a yes/no checkbox (e.g. "I agree to…"), checkboxes (pick many), radio buttons (pick one), dropdown, date, link/URL.
+- Answer types: short answer, paragraph, email, phone number, number, checkboxes (pick many), radio buttons (pick one), dropdown, date, link/URL.
 - Each question can be required. Choice questions have their own options. Questions can be reordered, duplicated and removed.
 - Built-in fields:
   - **Name** and **Email** are always asked.
