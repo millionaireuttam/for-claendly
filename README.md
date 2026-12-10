@@ -90,14 +90,26 @@ A workflow has one or more **triggers** and a chain of **actions**, edited on a 
     - *After event*: until X after the meeting ends (or starts), e.g. 1 hour after
     - *Wait until (time)*: until a clock time, e.g. 9:00 AM on the meeting day, N days before or after it, the next 9:00 AM,
       or a specific date. Uses the invitee's or your time zone.
-  - *Condition*: continue only if a rule is true
-  - *Send webhook*: POSTs JSON to Zapier, Make or a CRM
+  - Logic:
+    - *If / Else (branch)*: checks a rule, then runs the **YES** path or the **NO** path (drawn side by side), and continues below both.
+      Paths can hold any step except another If / Else.
+    - *Condition (filter)*: continue only if a rule is true, otherwise stop
+    - *Stop workflow*: end the run here (e.g. at the end of a path)
+  - *Send webhook*: POSTs JSON to Zapier, Make or a CRM (can retry if the URL fails)
+- **Rules** (for If / Else and Condition): first booking with you, the answer to a booking form question, hours until the meeting,
+  times rescheduled, meeting weekday, event type / kind, invitee phone / email / name / notes / time zone.
+  Number rules can use *is more than* / *is less than*.
+- **Sending options** on email and WhatsApp steps:
+  - *Only send during set hours* (invitee's or your time, every day or weekdays only): a message due outside the hours waits for them.
+  - *If sending fails*: try again up to 3 times, 10 minutes apart.
+  - *Attach a calendar invite (.ics)* (email): updates the time after a reschedule, removes the meeting after a cancellation.
+  - *Send test to me*: sends the step to your own email / WhatsApp, filled in with your latest booking.
 
 How it runs:
 - When a trigger fires for a booking, a **run** is created (`workflow_runs`).
 - The scheduler (`server/workflows.js`, every 15 seconds) executes the steps in order:
   - Timing steps park the run until their time.
-  - A Condition that isn't met stops the run.
+  - A Condition that isn't met, or a Stop step, stops the run. An If / Else jumps to its YES or NO path.
   - Progress is saved after every step, so a restart never repeats a message.
 - If the booking is cancelled, unfinished runs are cancelled too. Runs started by the *Meeting cancelled* trigger are the exception.
 - If the booking is rescheduled, runs parked at a timing step tied to the meeting (Before/After event, or a clock time on/around the meeting day) move to the new time (or stop, if that moment has now passed and the step says *stop*). Then *Meeting rescheduled* workflows start.

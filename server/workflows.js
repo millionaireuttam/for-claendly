@@ -27,7 +27,9 @@ export const APP_URL = () => (process.env.APP_URL || 'http://localhost:5173').re
 
 export const TRIGGER_TYPES = ['on_booking', 'on_cancel', 'on_reschedule'];
 const TRIGGER_LABEL = { on_booking: 'Event booked', on_cancel: 'Meeting cancelled', on_reschedule: 'Meeting rescheduled' };
-export const STEP_TYPES = ['send_whatsapp', 'send_email', 'delay', 'wait_before', 'wait_after', 'wait_until', 'condition', 'webhook'];
+export const STEP_TYPES = ['send_whatsapp', 'send_email', 'delay', 'wait_before', 'wait_after', 'wait_until', 'condition', 'branch', 'stop', 'webhook'];
+const SEND_TYPES = ['send_email', 'send_whatsapp'];
+const RETRY_GAP_MS = 10 * 60000; // a failed send is tried again 10 minutes later (if the step allows retries)
 const WAIT_TYPES = ['wait_before', 'wait_after', 'wait_until'];
 const DAY_MODES = ['meeting_day', 'before_meeting', 'after_meeting', 'next', 'date'];
 const MEETING_DAYS = ['meeting_day', 'before_meeting', 'after_meeting'];
@@ -108,6 +110,26 @@ export const triggerApplies = (t, eventTypeId) => !!t.all_events || (t.event_typ
 /** Does any trigger of the workflow cover that event type? */
 export const workflowAppliesTo = (w, eventTypeId) => w.triggers.some((t) => triggerApplies(t, eventTypeId));
 
+/* ------------------------- If / Else (branch) -------------------------
+ * A Branch step is followed by its YES path (then_count steps) and then its NO path (else_count steps);
+ * after both comes the rest of the workflow. Branches are never nested, so where each step goes next
+ * is fixed by the layout: the last YES step jumps over the NO path. */
+const branchesOf = (steps) => steps
+  .map((s, at) => (s.type === 'branch' ? { at, yes: Number(s.config?.then_count) || 0, no: Number(s.config?.else_count) || 0 } : null))
+  .filter(Boolean);
+
+/** Index of the step that runs after step k (when k is not itself a branch). */
+export function nextIndex(steps, k) {
+  for (const b of branchesOf(steps)) if (b.yes > 0 && k === b.at + b.yes) return b.at + b.yes + b.no + 1;
+  return k + 1;
+}
+
+/** The step a run parked at step `idx` was waiting on (the non-branch step that leads to it), or null. */
+function stepBefore(steps, idx) {
+  for (let k = idx - 1; k >= 0; k--) if (steps[k].type !== 'branch' && nextIndex(steps, k) === idx) return steps[k];
+  return null;
+}
+
 async function loadContext(bookingId) {
   const booking = await q.get('SELECT * FROM bookings WHERE id = ?', bookingId);
   if (!booking) return null;
@@ -157,7 +179,7 @@ export async function onBookingRescheduled(bookingId) {
   for (const run of runs) {
     const w = parseWorkflow(await q.get('SELECT * FROM workflows WHERE id = ?', run.workflow_id));
     const idx = w ? w.steps.findIndex((s) => s.id === run.next_step_id) : -1;
-    const waitStep = idx > 0 ? w.steps[idx - 1] : null;
+    const waitStep = idx > 0 ? stepBefore(w.steps, idx) : null;
     if (!movesWithMeeting(waitStep)) continue; // only waits tied to the meeting time move with it
     const at = waitTime(waitStep, ctx);
     const log = J(run.log);
@@ -187,7 +209,7 @@ async function reviveRuns(w) {
     if (idx < 0) continue;
     const ctx = await loadContext(run.booking_id);
     if (!ctx) continue;
-    const prev = w.steps[idx - 1];
+    const prev = stepBefore(w.steps, idx);
     let next = Math.max(Date.parse(run.next_run_at) || 0, Date.now());
     if (WAIT_TYPES.includes(prev?.type)) {
       const at = waitTime(prev, ctx);
@@ -235,7 +257,7 @@ export function renderStep(step, ctx) {
   const c = step.config;
   if (step.type === 'send_email') {
     const text = render(c.body, vars);
-    return { subject: render(c.subject, vars), text, html: emailHtml(text) };
+    return { subject: render(c.subject, vars), text, html: emailHtml(text), ...(c.attach_ics ? { icalEvent: icsFor(ctx) } : {}) };
   }
   if (c.mode === 'text') return { text: render(c.text, vars) };
   return {
@@ -261,7 +283,7 @@ async function runSendStep(run, step, ctx, w) {
   }
   const content = renderStep(step, ctx);
   const preview = channel === 'email'
-    ? `Subject: ${content.subject}\n\n${content.text}`
+    ? `Subject: ${content.subject}\n\n${content.text}${content.icalEvent ? '\n\n[+ calendar invite attached]' : ''}`
     : content.template
       ? `Template "${content.template}" (${content.lang})${content.headerParams.length ? ` header: ${JSON.stringify(content.headerParams)}` : ''} params: ${JSON.stringify(content.params)}`
       : content.text;
@@ -276,31 +298,104 @@ async function runSendStep(run, step, ctx, w) {
   } catch (e) {
     await q.run(`UPDATE scheduled_messages SET status = 'failed', error = ?, preview = ?, sent_at = ? WHERE id = ?`, e.message, preview, new Date().toISOString(), msgId);
     console.error(`[workflow] FAILED ${channel} -> ${address}: ${e.message}`);
-    return { ok: false, note: `Failed ${channel} to ${address}: ${e.message}` };
+    return { ok: false, retryable: true, note: `Failed ${channel} to ${address}: ${e.message}` };
   }
 }
 
-function evalCondition(c, ctx) {
+/** The value a condition looks at, as text. */
+async function conditionValue(c, ctx) {
   const b = ctx.booking;
-  const val = {
-    invitee_phone: b.invitee_phone || '',
-    invitee_email: b.invitee_email || '',
-    notes: b.notes || '',
-    event_type: String(b.event_type_id),
-    event_kind: ctx.et.kind,
-    invitee_timezone: b.invitee_timezone || '',
-  }[c.field] ?? '';
-  const v = String(val).toLowerCase();
-  const target = String(c.value ?? '').toLowerCase();
+  switch (c.field) {
+    case 'answer': {
+      // a booking form question; ids are stable, the label is a fallback for edited forms
+      const list = J(b.answers);
+      const a = list.find((x) => x.id === c.question) || list.find((x) => x.label === c.question_label);
+      if (!a) return '';
+      if (a.type === 'checkbox') return a.value ? 'yes' : '';
+      return Array.isArray(a.value) ? a.value.join(', ') : String(a.value ?? '');
+    }
+    case 'first_booking': {
+      const r = await q.get('SELECT COUNT(*) AS n FROM bookings WHERE user_id = ? AND lower(invitee_email) = lower(?) AND id < ?',
+        b.user_id, b.invitee_email, b.id);
+      return Number(r?.n) ? 'no' : 'yes';
+    }
+    case 'reschedule_count': return String(b.reschedule_count || 0);
+    case 'hours_until': return String(Math.round((Date.parse(b.start_utc) - Date.now()) / 360000) / 10);
+    case 'weekday': return fmt(b.start_utc, b.invitee_timezone || ctx.host.timezone || 'UTC', { weekday: 'long' });
+    case 'invitee_name': return b.invitee_name || '';
+    case 'invitee_phone': return b.invitee_phone || '';
+    case 'invitee_email': return b.invitee_email || '';
+    case 'notes': return b.notes || '';
+    case 'event_type': return String(b.event_type_id);
+    case 'event_kind': return ctx.et.kind;
+    case 'invitee_timezone': return b.invitee_timezone || '';
+    default: return '';
+  }
+}
+
+export const NUMBER_OPERATORS = ['greater_than', 'less_than'];
+
+async function evalCondition(c, ctx) {
+  const v = String(await conditionValue(c, ctx)).toLowerCase();
+  const target = String(c.value ?? '').toLowerCase().trim();
   switch (c.operator) {
     case 'exists': return v.trim() !== '';
     case 'not_exists': return v.trim() === '';
-    case 'equals': return v === target;
-    case 'not_equals': return v !== target;
+    case 'equals': return v.trim() === target;
+    case 'not_equals': return v.trim() !== target;
     case 'contains': return v.includes(target);
     case 'not_contains': return !v.includes(target);
+    case 'greater_than': return v.trim() !== '' && Number(v) > Number(target);
+    case 'less_than': return v.trim() !== '' && Number(v) < Number(target);
     default: return true;
   }
+}
+
+/* --------------------------- sending options --------------------------- */
+
+/** Sending hours: null when a message may go out now, otherwise the moment (ms) the window next opens. */
+export function windowOpensAt(win, ctx, now = Date.now()) {
+  if (!win?.enabled) return null;
+  const tz = (win.tz === 'host' ? ctx.host.timezone : ctx.booking.invitee_timezone) || ctx.host.timezone || 'UTC';
+  const mins = (t) => { const [h, m] = String(t).split(':').map(Number); return h * 60 + m; };
+  const start = mins(win.start), end = mins(win.end);
+  const dayOk = (wd) => win.days !== 'weekdays' || (wd >= 1 && wd <= 5);
+  const p = zonedParts(new Date(now), tz);
+  const cur = p.hour * 60 + p.minute;
+  const inHours = start < end ? cur >= start && cur < end : cur >= start || cur < end;
+  // an overnight window (e.g. 20:00-08:00) that is open after midnight belongs to the previous day
+  const windowDay = start > end && cur < end ? (p.weekday + 6) % 7 : p.weekday;
+  if (inHours && dayOk(windowDay)) return null;
+  // the next opening: today at the start time if it is still ahead, otherwise a later day
+  for (let d = cur < start ? 0 : 1; d <= 8; d++) {
+    const day = new Date(Date.UTC(p.year, p.month - 1, p.day + d));
+    if (!dayOk(day.getUTCDay())) continue;
+    return zonedToUtc(day.getUTCFullYear(), day.getUTCMonth() + 1, day.getUTCDate(), Math.floor(start / 60), start % 60, tz);
+  }
+  return null;
+}
+
+/** A calendar invite (.ics) for the meeting; a cancellation notice once the booking is cancelled. */
+export function icsFor(ctx) {
+  const { booking: b, et, host } = ctx;
+  const cancelled = b.status === 'cancelled';
+  const stamp = (d) => new Date(d).toISOString().replace(/[-:]/g, '').replace(/\.\d{3}/, '');
+  const text = (v) => String(v ?? '').replace(/\\/g, '\\\\').replace(/\r?\n/g, '\\n').replace(/([,;])/g, '\\$1');
+  const lines = [
+    'BEGIN:VCALENDAR', 'VERSION:2.0', 'PRODID:-//Slotly//Scheduling//EN', 'CALSCALE:GREGORIAN', `METHOD:${cancelled ? 'CANCEL' : 'REQUEST'}`,
+    'BEGIN:VEVENT',
+    `UID:slotly-booking-${b.id}@slotly`,
+    `SEQUENCE:${(Number(b.reschedule_count) || 0) + (cancelled ? 1 : 0)}`,
+    `DTSTAMP:${stamp(Date.now())}`, `DTSTART:${stamp(b.start_utc)}`, `DTEND:${stamp(b.end_utc)}`,
+    `SUMMARY:${text(`${et.name} with ${host.name}`)}`,
+    `DESCRIPTION:${text(`${et.name} with ${host.name}\nReschedule: ${APP_URL()}/booking/${b.cancel_token}/reschedule\nCancel: ${APP_URL()}/booking/${b.cancel_token}`)}`,
+    `LOCATION:${text(locationText(et))}`,
+    `ORGANIZER;CN=${text(host.name)}:mailto:${host.email}`,
+    `ATTENDEE;CN=${text(b.invitee_name)};ROLE=REQ-PARTICIPANT;RSVP=FALSE:mailto:${b.invitee_email}`,
+    `STATUS:${cancelled ? 'CANCELLED' : 'CONFIRMED'}`,
+    'END:VEVENT', 'END:VCALENDAR',
+  ];
+  return { method: cancelled ? 'CANCEL' : 'REQUEST', filename: cancelled ? 'cancelled.ics' : 'invite.ics', content: lines.join('\r\n') + '\r\n' };
 }
 
 /** The moment (ms) a timing step lets the run continue. `now` matters only for "the next 9:00 AM". */
@@ -350,15 +445,15 @@ async function runWebhook(step, ctx, w, run) {
       method: 'POST', headers: { 'Content-Type': 'application/json', 'User-Agent': 'Slotly-Webhook/1.0' },
       body: JSON.stringify(payload), signal: AbortSignal.timeout(10000),
     });
-    return { ok: res.ok, note: `Webhook ${step.config.url} → HTTP ${res.status}` };
+    return { ok: res.ok, retryable: !res.ok, note: `Webhook ${step.config.url} → HTTP ${res.status}` };
   } catch (e) {
-    return { ok: false, note: `Webhook ${step.config.url} failed: ${e.message}` };
+    return { ok: false, retryable: true, note: `Webhook ${step.config.url} failed: ${e.message}` };
   }
 }
 
 const STEP_LABEL = {
   send_whatsapp: 'Send WhatsApp', send_email: 'Send email', delay: 'Delay', wait_before: 'Before event', wait_after: 'After event',
-  wait_until: 'Wait until', condition: 'Condition', webhook: 'Webhook',
+  wait_until: 'Wait until', condition: 'Condition', branch: 'If / Else', stop: 'Stop', webhook: 'Webhook',
 };
 
 async function processRun(run) {
@@ -382,14 +477,16 @@ async function processRun(run) {
   let idx = w.steps.findIndex((s) => s.id === run.next_step_id);
   if (idx < 0) { note(null, 'Step no longer exists in the workflow — run ended'); return await save({ status: 'completed', next_run_at: null }); }
 
-  for (; idx < w.steps.length; idx++) {
+  while (idx < w.steps.length) {
     const step = w.steps[idx];
-    const nextId = w.steps[idx + 1]?.id || null;
+    const nextAt = nextIndex(w.steps, idx);
+    const nextId = w.steps[nextAt]?.id || null;
     const status = (await q.get('SELECT status FROM bookings WHERE id = ?', ctx.booking.id))?.status;
     if (run.trigger_type !== 'on_cancel' && status !== 'confirmed') {
       note(null, 'Booking was cancelled — remaining steps skipped');
       return await save({ status: 'cancelled', next_run_at: null });
     }
+    ctx.booking.status = status; // a calendar invite sent after cancelling becomes a cancellation
 
     if (step.type === 'delay') {
       const ms = (Number(step.config.amount) || 0) * (UNIT_MS[step.config.unit] || 60000);
@@ -409,20 +506,54 @@ async function processRun(run) {
         return await save({ status: 'stopped', next_run_at: null, next_step_id: null });
       }
       note(step, 'Time already reached — continuing');
+      idx = nextAt;
       continue;
     }
 
     if (step.type === 'condition') {
-      const ok = evalCondition(step.config, ctx);
+      const ok = await evalCondition(step.config, ctx);
       note(step, ok ? 'Condition met — continuing' : 'Condition not met — workflow stopped', ok);
       if (!ok) return await save({ status: 'stopped', next_run_at: null, next_step_id: null });
+      idx = nextAt;
       continue;
+    }
+
+    if (step.type === 'branch') {
+      const ok = await evalCondition(step.config, ctx);
+      const yes = Number(step.config.then_count) || 0, no = Number(step.config.else_count) || 0;
+      const after = idx + yes + no + 1;
+      note(step, ok ? `Rule met — ${yes ? 'taking the YES path' : 'YES path is empty, continuing after it'}`
+        : `Rule not met — ${no ? 'taking the NO path' : 'NO path is empty, continuing after it'}`);
+      idx = ok ? (yes ? idx + 1 : after) : (no ? idx + yes + 1 : after);
+      continue;
+    }
+
+    if (step.type === 'stop') {
+      note(step, 'Workflow stopped here');
+      return await save({ status: 'stopped', next_run_at: null, next_step_id: null });
+    }
+
+    if (SEND_TYPES.includes(step.type)) {
+      const opensAt = windowOpensAt(step.config.send_window, ctx);
+      if (opensAt) {
+        note(step, `Outside sending hours — will send at ${new Date(opensAt).toISOString()}`);
+        return await save({ status: 'waiting', next_step_id: step.id, next_run_at: new Date(opensAt).toISOString() });
+      }
     }
 
     const r = step.type === 'webhook' ? await runWebhook(step, ctx, w, run) : await runSendStep(run, step, ctx, w);
     note(step, r.note, r.ok);
+    if (!r.ok && r.retryable) {
+      const tries = log.filter((l) => l.retry_of === step.id).length;
+      if (tries < (Number(step.config.retries) || 0)) {
+        const at = new Date(Date.now() + RETRY_GAP_MS).toISOString();
+        log.push({ at: now(), step: STEP_LABEL[step.type], text: `Will try again at ${at} (retry ${tries + 1} of ${step.config.retries})`, ok: true, retry_of: step.id });
+        return await save({ status: 'waiting', next_step_id: step.id, next_run_at: at });
+      }
+    }
     // persist progress after every side-effecting step so a crash never repeats it
     await save({ status: 'running', next_step_id: nextId });
+    idx = nextAt;
   }
   await save({ status: 'completed', next_step_id: null, next_run_at: null });
 }
@@ -472,6 +603,31 @@ export async function startScheduler() {
 
 /* ----------------------------- validation ----------------------------- */
 
+const TIME_RE = /^([01]\d|2[0-3]):[0-5]\d$/;
+const CONDITION_FIELDS = ['invitee_phone', 'invitee_email', 'invitee_name', 'notes', 'event_type', 'event_kind', 'invitee_timezone',
+  'answer', 'first_booking', 'reschedule_count', 'hours_until', 'weekday'];
+const OPERATORS = ['exists', 'not_exists', 'equals', 'not_equals', 'contains', 'not_contains', ...NUMBER_OPERATORS];
+
+/** Check a rule used by Condition and If / Else steps (cleans `c` in place). */
+function checkRule(c, n) {
+  if (!CONDITION_FIELDS.includes(c.field) || !OPERATORS.includes(c.operator)) throw new Error(`${n}: choose a field and rule.`);
+  if (c.field === 'answer' && !c.question) throw new Error(`${n}: choose which booking form question to check.`);
+  if (NUMBER_OPERATORS.includes(c.operator) && !Number.isFinite(Number(String(c.value ?? '').trim() || NaN)))
+    throw new Error(`${n}: enter a number to compare with.`);
+  c.value = String(c.value ?? '').slice(0, 500);
+}
+
+/** Options every send step can have: sending hours and retries (cleans `c` in place). */
+function checkSendOptions(c, n) {
+  const w = c.send_window;
+  if (w?.enabled) {
+    if (!TIME_RE.test(w.start || '') || !TIME_RE.test(w.end || '')) throw new Error(`${n}: pick the sending hours.`);
+    if (w.start === w.end) throw new Error(`${n}: sending hours must start and end at different times.`);
+    c.send_window = { enabled: true, start: w.start, end: w.end, tz: w.tz === 'host' ? 'host' : 'invitee', days: w.days === 'weekdays' ? 'weekdays' : 'all' };
+  } else delete c.send_window;
+  c.retries = Math.min(3, Math.max(0, Math.round(Number(c.retries) || 0)));
+}
+
 /** `ownEventIds`: the user's event type ids; trigger choices are limited to these. */
 export function validateFlow(triggers, steps, ownEventIds = null) {
   if (!Array.isArray(triggers) || !triggers.length) throw new Error('Add at least one trigger.');
@@ -497,10 +653,13 @@ export function validateFlow(triggers, steps, ownEventIds = null) {
       case 'send_email':
         if (!c.subject?.trim() || !c.body?.trim()) throw new Error(`${n} (Send email): subject and body are required.`);
         if (c.recipient === 'custom' && !/^\S+@\S+\.\S+$/.test(c.to || '')) throw new Error(`${n} (Send email): enter a valid email address.`);
+        c.attach_ics = !!c.attach_ics;
+        checkSendOptions(c, `${n} (Send email)`);
         break;
       case 'send_whatsapp':
         if (c.mode === 'text' ? !c.text?.trim() : !c.template_name?.trim()) throw new Error(`${n} (Send WhatsApp): choose a template or write a message.`);
         if (c.recipient === 'custom' && (c.to || '').replace(/\D/g, '').length < 8) throw new Error(`${n} (Send WhatsApp): enter a valid phone number.`);
+        checkSendOptions(c, `${n} (Send WhatsApp)`);
         break;
       case 'delay':
         if (!(Number(c.amount) > 0) || !UNIT_MS[c.unit]) throw new Error(`${n} (Delay): enter a duration.`);
@@ -523,13 +682,62 @@ export function validateFlow(triggers, steps, ownEventIds = null) {
         c.if_passed = c.if_passed === 'continue' ? 'continue' : 'stop';
         break;
       case 'condition':
-        if (!c.field || !c.operator) throw new Error(`${n} (Condition): choose a field and rule.`);
+        checkRule(c, `${n} (Condition)`);
+        break;
+      case 'branch':
+        checkRule(c, `${n} (If / Else)`);
+        c.then_count = Math.max(0, Math.round(Number(c.then_count) || 0));
+        c.else_count = Math.max(0, Math.round(Number(c.else_count) || 0));
+        break;
+      case 'stop':
         break;
       case 'webhook':
         if (!/^https?:\/\/\S+$/.test(c.url || '')) throw new Error(`${n} (Webhook): enter a valid URL.`);
+        c.retries = Math.min(3, Math.max(0, Math.round(Number(c.retries) || 0)));
         break;
     }
     return { id, type: s.type, config: c };
   });
+  // If / Else paths: they must fit, and may not hold another If / Else
+  cleanSteps.forEach((s, i) => {
+    if (s.type !== 'branch') return;
+    const { then_count: yes, else_count: no } = s.config;
+    if (!yes && !no) throw new Error(`Step ${i + 1} (If / Else): add at least one step to the YES or NO path.`);
+    if (i + yes + no >= cleanSteps.length) throw new Error(`Step ${i + 1} (If / Else): its paths include more steps than there are after it.`);
+    for (let k = i + 1; k <= i + yes + no; k++) {
+      if (cleanSteps[k].type === 'branch') throw new Error(`Step ${k + 1}: an If / Else can't be inside another If / Else path.`);
+    }
+  });
   return { triggers: cleanTriggers, steps: cleanSteps };
+}
+
+/* ----------------------------- test sends ----------------------------- */
+
+/** Send one email / WhatsApp step to the host right now, filled in with their latest booking
+ *  (or sample data), so they can see exactly what invitees will get. */
+export async function sendTestStep(user, rawStep) {
+  if (!SEND_TYPES.includes(rawStep?.type)) throw new Error('Only email and WhatsApp steps can be tested.');
+  const { steps: [step] } = validateFlow([{ type: 'on_booking', all_events: true }], [rawStep]);
+  const host = await q.get('SELECT * FROM users WHERE id = ?', user.id);
+  const latest = await q.get('SELECT id FROM bookings WHERE user_id = ? ORDER BY id DESC LIMIT 1', host.id);
+  let ctx = latest && await loadContext(latest.id);
+  if (!ctx) {
+    const et = await q.get('SELECT * FROM event_types WHERE user_id = ? ORDER BY id LIMIT 1', host.id)
+      || { id: 0, name: 'Sample meeting', slug: 'sample', duration: 30, kind: 'one_on_one', location_type: 'google_meet', location_value: '' };
+    const start = new Date(Date.now() + 86400000); start.setUTCMinutes(0, 0, 0);
+    ctx = { host, et, booking: {
+      id: 0, user_id: host.id, event_type_id: et.id, status: 'confirmed', invitee_name: 'Sample Invitee', invitee_email: host.email,
+      invitee_phone: host.phone || '', invitee_timezone: host.timezone, notes: 'This is a test message.', answers: null,
+      start_utc: start.toISOString(), end_utc: new Date(start.getTime() + et.duration * 60000).toISOString(), cancel_token: 'test', reschedule_count: 0,
+    } };
+  }
+  const channel = step.type === 'send_email' ? 'email' : 'whatsapp';
+  const to = channel === 'email' ? host.email : host.phone;
+  if (!to) throw new Error('Add your WhatsApp number on the Account page to receive test WhatsApp messages.');
+  const content = renderStep(step, ctx);
+  if (channel === 'email') content.subject = `[Test] ${content.subject}`;
+  const r = channel === 'email'
+    ? await sendEmail(await resolveSmtp(host.id, step.config.account_id), { to, ...content })
+    : await sendWhatsApp(await resolveWa(host.id, step.config.account_id), { to, ...content });
+  return { simulated: !!r.simulated, to, sample: !latest };
 }

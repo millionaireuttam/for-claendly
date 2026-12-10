@@ -5,7 +5,7 @@ import { hashPassword, verifyPassword, signToken, requireAuth, publicUser } from
 import { isValidTz } from './tz.js';
 import { seedNewUser, insertWorkflow } from './seed.js';
 import { resolveSmtp, resolveWa } from './notify.js';
-import { parseWorkflow, rescheduleWorkflow, onBookingCancelled, processDueMessages, validateFlow } from './workflows.js';
+import { parseWorkflow, rescheduleWorkflow, onBookingCancelled, processDueMessages, validateFlow, sendTestStep } from './workflows.js';
 import { onSignup, onLogin, onLoginFailed, onProfileChanged, supabaseStatus } from './supabase.js';
 import { background } from './bg.js';
 import { normalizeForm, formFor } from './forms.js';
@@ -340,6 +340,11 @@ r.get('/workflows/runs', async (req, res) => {
 r.get('/workflows/:id', async (req, res) => {
   const w = await ownWorkflow(req);
   w ? res.json(parseWorkflow(w)) : bad(res, 'Not found', 404);
+});
+
+// send one email / WhatsApp step to yourself, to check it before it goes to invitees
+r.post('/workflows/test-step', async (req, res) => {
+  try { res.json(await sendTestStep(req.user, req.body?.step)); } catch (e) { bad(res, e.message); }
 });
 
 r.post('/workflows', async (req, res) => {

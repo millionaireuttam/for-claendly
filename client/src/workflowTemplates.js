@@ -1,4 +1,4 @@
-import { CalendarCheck, CalendarX, CalendarSync, MessageCircle, Mail, Timer, CalendarClock, History, AlarmClock, Filter, Webhook } from 'lucide-react';
+import { CalendarCheck, CalendarX, CalendarSync, MessageCircle, Mail, Timer, CalendarClock, History, AlarmClock, Filter, Webhook, GitBranch, OctagonX } from 'lucide-react';
 
 /* ----------------------------- variables ----------------------------- */
 export const VARIABLES = [
@@ -27,6 +27,15 @@ export const fmtDuration = (min) => {
   return `${min} min`;
 };
 const plural = (n, unit) => `${n} ${Number(n) === 1 ? unit.replace(/s$/, '') : unit}`;
+
+/** Short notes for a send step's extra options: " · 9:00 AM–8:00 PM · retry ×2 · + invite". */
+export function sendExtras(c) {
+  const out = [];
+  if (c.send_window?.enabled) out.push(`${time12(c.send_window.start)}–${time12(c.send_window.end)}${c.send_window.days === 'weekdays' ? ' Mon–Fri' : ''}`);
+  if (Number(c.retries) > 0) out.push(`retry ×${c.retries}`);
+  if (c.attach_ics) out.push('+ calendar invite');
+  return out.length ? ` · ${out.join(' · ')}` : '';
+}
 const RECIPIENT = { invitee: 'invitee', host: 'host (you)', custom: 'custom' };
 
 /** "09:30" -> "9:30 AM" */
@@ -107,14 +116,14 @@ export const ACTIONS = {
   send_whatsapp: {
     label: 'Send WABA Message', group: 'Messaging', icon: MessageCircle, color: '#22b35e',
     help: 'Send a WhatsApp template or text from your business number',
-    summary: (c) => `${c.mode === 'text' ? 'Text message' : `Template: ${c.template_name || '—'}`} → ${RECIPIENT[c.recipient] || 'invitee'}`,
-    defaults: () => ({ recipient: 'invitee', account_id: null, mode: 'template', template_name: '', template_lang: 'en_US', params: [], header_params: [], text: '' }),
+    summary: (c) => `${c.mode === 'text' ? 'Text message' : `Template: ${c.template_name || '—'}`} → ${RECIPIENT[c.recipient] || 'invitee'}${sendExtras(c)}`,
+    defaults: () => ({ recipient: 'invitee', account_id: null, mode: 'template', template_name: '', template_lang: 'en_US', params: [], header_params: [], text: '', retries: 1 }),
   },
   send_email: {
     label: 'Send Email', group: 'Messaging', icon: Mail, color: '#3b82f6',
     help: 'Send an email from your connected mailbox',
-    summary: (c) => `${c.subject ? `"${c.subject}"` : 'No subject'} → ${RECIPIENT[c.recipient] || 'invitee'}`,
-    defaults: () => ({ recipient: 'invitee', account_id: null, subject: '{{event_name}} with {{host_name}}', body: 'Hi {{invitee_first_name}},\n\n' }),
+    summary: (c) => `${c.subject ? `"${c.subject}"` : 'No subject'} → ${RECIPIENT[c.recipient] || 'invitee'}${sendExtras(c)}`,
+    defaults: () => ({ recipient: 'invitee', account_id: null, subject: '{{event_name}} with {{host_name}}', body: 'Hi {{invitee_first_name}},\n\n', retries: 1 }),
   },
   delay: {
     label: 'Delay (Duration)', group: 'Timing', icon: Timer, color: '#64748b',
@@ -140,39 +149,69 @@ export const ACTIONS = {
     summary: (c) => waitUntilText(c),
     defaults: () => ({ time: '09:00', day: 'meeting_day', days: 1, date: '', tz: 'invitee', if_passed: 'stop' }),
   },
+  branch: {
+    label: 'If / Else (Branch)', group: 'Logic', icon: GitBranch, color: '#7c3aed',
+    help: 'Do different steps depending on a rule, e.g. first-time vs returning invitees',
+    summary: (c) => `${conditionText(c)} → YES path (${Number(c.then_count) || 0}) / NO path (${Number(c.else_count) || 0})`,
+    defaults: () => ({ field: 'first_booking', operator: 'equals', value: 'yes', then_count: 0, else_count: 0 }),
+  },
   condition: {
     label: 'Condition (Filter)', group: 'Logic', icon: Filter, color: '#a855f7',
     help: 'Continue only if a rule is true; otherwise stop the workflow',
     summary: (c) => conditionText(c),
     defaults: () => ({ field: 'invitee_phone', operator: 'exists', value: '' }),
   },
+  stop: {
+    label: 'Stop Workflow', group: 'Logic', icon: OctagonX, color: '#e11d48',
+    help: 'End the workflow here, e.g. at the end of an If / Else path',
+    summary: () => 'No more steps run for this booking',
+    defaults: () => ({}),
+  },
   webhook: {
     label: 'Send Webhook', group: 'Integrations', icon: Webhook, color: '#ec4899',
     help: 'POST the booking details as JSON to any URL (Zapier, Make, your CRM…)',
-    summary: (c) => { try { return `POST ${new URL(c.url).host}`; } catch { return 'No URL set'; } },
-    defaults: () => ({ url: '' }),
+    summary: (c) => { try { return `POST ${new URL(c.url).host}${Number(c.retries) > 0 ? ` · retry ×${c.retries}` : ''}`; } catch { return 'No URL set'; } },
+    defaults: () => ({ url: '', retries: 1 }),
   },
 };
 
 export const CONDITION_FIELDS = {
-  invitee_phone: 'Invitee phone number',
-  invitee_email: 'Invitee email',
-  notes: 'Invitee notes',
+  first_booking: 'First booking with you',
+  answer: 'Answer to a booking form question',
+  hours_until: 'Hours until the meeting',
+  reschedule_count: 'Times rescheduled',
+  weekday: 'Meeting day of the week',
   event_type: 'Event type',
   event_kind: 'Event kind (1:1 / group)',
+  invitee_phone: 'Invitee phone number',
+  invitee_email: 'Invitee email',
+  invitee_name: 'Invitee name',
+  notes: 'Invitee notes',
   invitee_timezone: 'Invitee time zone',
 };
 export const OPERATORS = {
   exists: 'is not empty', not_exists: 'is empty', equals: 'equals', not_equals: 'does not equal',
-  contains: 'contains', not_contains: 'does not contain',
+  contains: 'contains', not_contains: 'does not contain', greater_than: 'is more than', less_than: 'is less than',
 };
+const NUMBER_FIELDS = ['hours_until', 'reschedule_count'];
+const PICK_FIELDS = ['first_booking', 'weekday', 'event_type', 'event_kind'];
+/** The rules that make sense for a field. */
+export function operatorsFor(field) {
+  if (NUMBER_FIELDS.includes(field)) return ['greater_than', 'less_than', 'equals', 'not_equals'];
+  if (field === 'first_booking') return ['equals'];
+  if (PICK_FIELDS.includes(field)) return ['equals', 'not_equals'];
+  return ['exists', 'not_exists', 'equals', 'not_equals', 'contains', 'not_contains'];
+}
+export const WEEKDAYS = ['Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday', 'Sunday'];
 export const needsValue = (op) => !['exists', 'not_exists'].includes(op);
 export function conditionText(c, events = []) {
-  const field = CONDITION_FIELDS[c.field] || c.field;
+  if (c.field === 'first_booking') return c.value === 'no' ? 'If the invitee has booked with you before' : "If it is the invitee's first booking with you";
+  const field = c.field === 'answer' ? `the answer to "${c.question_label || 'a question'}"` : (CONDITION_FIELDS[c.field] || c.field).toLowerCase();
   let val = c.value;
   if (c.field === 'event_type') val = events.find((e) => String(e.id) === String(c.value))?.name || c.value;
   if (c.field === 'event_kind') val = c.value === 'group' ? 'Group' : 'One-on-one';
-  return `If ${field.toLowerCase()} ${OPERATORS[c.operator] || ''}${needsValue(c.operator) ? ` "${val ?? ''}"` : ''}`;
+  const shown = NUMBER_FIELDS.includes(c.field) ? ` ${val ?? ''}` : ` "${val ?? ''}"`;
+  return `If ${field} ${OPERATORS[c.operator] || ''}${needsValue(c.operator) ? shown : ''}`;
 }
 
 /* ------------------------------- recipes ------------------------------- */
@@ -244,6 +283,40 @@ export const RECIPES = [
       steps: [
         s('send_email', { subject: 'Rescheduled: {{event_name}} is now on {{event_date}}', body: 'Hi {{invitee_first_name}},\n\nYour {{event_name}} with {{host_name}} has moved.\n\nNew time: {{event_date}} at {{event_time}} ({{timezone}})\nPreviously: {{previous_event_date}} at {{previous_event_time}}\nWhere: {{location}}\n\nNeed another time? {{reschedule_link}}' }),
         s('send_email', { recipient: 'host', subject: 'Rescheduled: {{invitee_name}} – {{event_name}}', body: '{{invitee_name}} moved {{event_name}} from {{previous_event_date}} {{previous_event_time}} to {{event_date}} {{event_time}} ({{timezone}}).' }),
+      ],
+    }),
+  },
+  {
+    key: 'first_time', title: 'First-time vs returning', desc: 'Welcome new invitees, thank returning ones', icons: ['branch', 'send_email', 'send_email'],
+    build: () => ({
+      name: 'First-time vs returning invitee', triggers: [newTrigger('on_booking')],
+      steps: [
+        s('branch', { field: 'first_booking', operator: 'equals', value: 'yes', then_count: 1, else_count: 1 }),
+        s('send_email', { subject: 'Welcome! Your first {{event_name}} is booked', body: 'Hi {{invitee_first_name}},\n\nWelcome, and thanks for booking your first {{event_name}} with {{host_name}}!\n\nWhen: {{event_date}} at {{event_time}} ({{timezone}})\nWhere: {{location}}\n\nTo get the most out of it, reply to this email with anything you would like to cover.\n\nNeed another time? {{reschedule_link}}' }),
+        s('send_email', { subject: 'Good to see you again, {{invitee_first_name}}', body: 'Hi {{invitee_first_name}},\n\nThanks for booking again! Your {{event_name}} with {{host_name}} is confirmed.\n\nWhen: {{event_date}} at {{event_time}} ({{timezone}})\nWhere: {{location}}\n\nNeed another time? {{reschedule_link}}' }),
+      ],
+    }),
+  },
+  {
+    key: 'invite', title: 'Confirmation with calendar invite', desc: 'Email with an .ics invite, sent in daytime hours', icons: ['send_email'],
+    build: () => ({
+      name: 'Confirmation with calendar invite', triggers: [newTrigger('on_booking'), newTrigger('on_reschedule')],
+      steps: [
+        s('send_email', {
+          subject: '{{event_name}} with {{host_name}} — {{event_date}}', attach_ics: true, retries: 2,
+          send_window: { enabled: true, start: '08:00', end: '21:00', tz: 'invitee', days: 'all' },
+          body: 'Hi {{invitee_first_name}},\n\nYour {{event_name}} with {{host_name}} is booked. The calendar invite is attached — add it with one click.\n\nWhen: {{event_date}} at {{event_time}} ({{timezone}})\nWhere: {{location}}\n\nNeed another time? {{reschedule_link}}\nNeed to cancel? {{cancel_link}}',
+        }),
+      ],
+    }),
+  },
+  {
+    key: 'last_minute', title: 'Last-minute booking alert', desc: 'Alert you when a meeting is booked < 24h ahead', icons: ['branch', 'send_email'],
+    build: () => ({
+      name: 'Last-minute booking alert', triggers: [newTrigger('on_booking')],
+      steps: [
+        s('branch', { field: 'hours_until', operator: 'less_than', value: '24', then_count: 1, else_count: 0 }),
+        s('send_email', { recipient: 'host', subject: 'Soon: {{invitee_name}} booked {{event_name}} for {{event_time}}', body: '{{invitee_name}} just booked {{event_name}} for {{event_date}} at {{event_time}} ({{timezone}}) — less than a day away.\n\nEmail: {{invitee_email}}\nPhone: {{invitee_phone}}\n\n{{answers}}' }),
       ],
     }),
   },

@@ -2,17 +2,36 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { Link, useNavigate, useParams, useSearchParams } from 'react-router-dom';
 import {
   ArrowLeft, Zap, Plus, Trash2, MoreHorizontal, Pencil, Copy, ArrowUp, ArrowDown, X, Check, AlertTriangle, Flag, Layers, AlarmClock,
+  Send, CircleCheck, CircleX, GitMerge,
 } from 'lucide-react';
 import { api } from '../api.js';
 import { useToast } from '../App.jsx';
 import { useClickOutside } from '../components/Layout.jsx';
 import {
   TRIGGERS, ACTIONS, RECIPES, VARIABLES, CONDITION_FIELDS, OPERATORS, needsValue, conditionText, renderSample, blankWorkflow,
-  newTrigger, triggerEvents, describeTrigger, time12, WAIT_DAYS, waitUntilText,
+  newTrigger, triggerEvents, describeTrigger, time12, WAIT_DAYS, waitUntilText, operatorsFor, WEEKDAYS,
 } from '../workflowTemplates.js';
 
 const uid = () => Math.random().toString(36).slice(2, 10);
 const triggerReady = (t) => t.all_events || (t.event_type_ids || []).length > 0;
+
+/* If / Else: a branch step is followed by its YES steps (then_count), then its NO steps (else_count). */
+const pathKey = (side) => (side === 'yes' ? 'then_count' : 'else_count');
+const pathLen = (s, side) => Number(s.config?.[pathKey(side)]) || 0;
+/** For each step: null, or { at: index of its If / Else, side: 'yes' | 'no' }. */
+function lanesOf(steps) {
+  const lanes = steps.map(() => null);
+  steps.forEach((s, at) => {
+    if (s.type !== 'branch') return;
+    const yes = pathLen(s, 'yes'), no = pathLen(s, 'no');
+    for (let k = at + 1; k <= at + yes + no && k < steps.length; k++) lanes[k] = { at, side: k <= at + yes ? 'yes' : 'no' };
+  });
+  return lanes;
+}
+const sameLane = (a, b) => (!a && !b) || (!!a && !!b && a.at === b.at && a.side === b.side);
+/** Change the length of an If / Else path by d. */
+const resizePath = (steps, lane, d) => steps.map((s, j) => (j === lane.at
+  ? { ...s, config: { ...s.config, [pathKey(lane.side)]: Math.max(0, pathLen(s, lane.side) + d) } } : s));
 
 /* ============================== small pieces ============================== */
 
@@ -113,6 +132,152 @@ const AFTER_PICKS = [{ label: 'Right away', amount: 0, unit: 'minutes' }, { labe
   { label: '1 day', amount: 1, unit: 'days' }, { label: '1 week', amount: 7, unit: 'days' }];
 const TIME_PICKS = ['08:00', '09:00', '12:00', '17:00', '19:00'];
 const todayIso = () => new Date().toLocaleDateString('en-CA');
+
+/** Custom booking form questions across the host's events (for "Answer to a question" rules). */
+const formQuestions = (events) => events.flatMap((e) => (e.booking_form || [])
+  .filter((q) => !q.builtin).map((q) => ({ id: q.id, label: q.label, type: q.type, options: q.options || [], event: e.name })));
+
+/** Field + rule + value, shared by Condition and If / Else. */
+function RuleFields({ c, set, events, lead }) {
+  const questions = formQuestions(events);
+  const ops = operatorsFor(c.field);
+  const op = ops.includes(c.operator) ? c.operator : ops[0];
+  const question = questions.find((q) => q.id === c.question);
+  const changeField = (field) => set({
+    field, operator: operatorsFor(field)[0], question: undefined, question_label: undefined,
+    value: { first_booking: 'yes', weekday: 'Monday', event_kind: 'one_on_one', hours_until: '24', reschedule_count: '0' }[field] ?? '',
+  });
+  const valueInput = () => {
+    if (c.field === 'event_type') return (
+      <select className="select" value={c.value} onChange={(e) => set({ value: e.target.value })}>
+        <option value="">— choose event —</option>
+        {events.map((e) => <option key={e.id} value={e.id}>{e.name}</option>)}
+      </select>);
+    if (c.field === 'event_kind') return (
+      <select className="select" value={c.value} onChange={(e) => set({ value: e.target.value })}>
+        <option value="one_on_one">One-on-one</option><option value="group">Group</option>
+      </select>);
+    if (c.field === 'weekday') return (
+      <select className="select" value={c.value} onChange={(e) => set({ value: e.target.value })}>
+        {WEEKDAYS.map((d) => <option key={d}>{d}</option>)}
+      </select>);
+    if (['hours_until', 'reschedule_count'].includes(c.field)) return (
+      <div className="row" style={{ gap: 8 }}>
+        <input className="input" type="number" min="0" style={{ width: 120 }} value={c.value ?? ''} onChange={(e) => set({ value: e.target.value })} />
+        <span className="muted small">{c.field === 'hours_until' ? 'hours (checked when this step runs)' : 'times'}</span>
+      </div>);
+    if (question?.options.length && ['equals', 'not_equals', 'contains', 'not_contains'].includes(op)) return (
+      <select className="select" value={c.value} onChange={(e) => set({ value: e.target.value })}>
+        <option value="">— choose an option —</option>
+        {question.options.map((o) => <option key={o}>{o}</option>)}
+      </select>);
+    return <input className="input" value={c.value || ''} onChange={(e) => set({ value: e.target.value })} placeholder="value" />;
+  };
+  return (
+    <>
+      <div className="field"><label className="label">{lead}</label>
+        <select className="select" value={c.field} onChange={(e) => changeField(e.target.value)}>
+          {Object.entries(CONDITION_FIELDS).map(([k, l]) => <option key={k} value={k}>{l}</option>)}
+        </select>
+      </div>
+      {c.field === 'answer' && (
+        <div className="field"><label className="label">Question</label>
+          <select className="select" value={c.question || ''}
+            onChange={(e) => { const q = questions.find((x) => x.id === e.target.value); set({ question: q?.id || '', question_label: q?.label || '', value: '' }); }}>
+            <option value="">— choose a question —</option>
+            {questions.map((q) => <option key={`${q.event}-${q.id}`} value={q.id}>{q.label} ({q.event})</option>)}
+          </select>
+          {!questions.length && <div className="hint">No custom questions yet — add them in an event type's <b>Booking form</b>.</div>}
+          {question?.type === 'checkbox' && <div className="hint">Ticked = "is not empty", not ticked = "is empty".</div>}
+        </div>
+      )}
+      {c.field === 'first_booking' ? (
+        <div className="field">
+          <select className="select" value={c.value === 'no' ? 'no' : 'yes'} onChange={(e) => set({ operator: 'equals', value: e.target.value })}>
+            <option value="yes">Yes — this is their first booking with you</option>
+            <option value="no">No — they have booked with you before</option>
+          </select>
+        </div>
+      ) : (
+        <>
+          <div className="field">
+            <select className="select" value={op} onChange={(e) => set({ operator: e.target.value })}>
+              {ops.map((o) => <option key={o} value={o}>{OPERATORS[o]}</option>)}
+            </select>
+          </div>
+          {needsValue(op) && <div className="field">{valueInput()}</div>}
+        </>
+      )}
+    </>
+  );
+}
+
+/** Sending hours, retries, calendar invite and "Send test" for email / WhatsApp steps. */
+function SendOptions({ step, set, channel }) {
+  const c = step.config;
+  const w = c.send_window || {};
+  const toast = useToast();
+  const [busy, setBusy] = useState(false);
+  const setWin = (patch) => set({ send_window: { start: '09:00', end: '20:00', tz: 'invitee', days: 'all', ...w, ...patch } });
+  const test = async () => {
+    setBusy(true);
+    try {
+      const r = await api('/workflows/test-step', { method: 'POST', body: { step } });
+      toast(r.simulated ? `Test simulated (no ${channel === 'email' ? 'email' : 'WhatsApp'} sender connected) — would go to ${r.to}` : `Test sent to ${r.to}`);
+    } catch (e) { toast(e.message); } finally { setBusy(false); }
+  };
+  return (
+    <div className="send-options">
+      <div className="send-options-title">Sending options</div>
+      <label className="row check-line">
+        <span className="switch"><input type="checkbox" checked={!!w.enabled} onChange={(e) => setWin({ enabled: e.target.checked })} /><span /></span>
+        Only send during set hours
+      </label>
+      {w.enabled && (
+        <>
+          <div className="grid-2">
+            <div className="field"><label className="label">From</label>
+              <input className="input" type="time" value={w.start || '09:00'} onChange={(e) => setWin({ start: e.target.value })} /></div>
+            <div className="field"><label className="label">Until</label>
+              <input className="input" type="time" value={w.end || '20:00'} onChange={(e) => setWin({ end: e.target.value })} /></div>
+          </div>
+          <div className="grid-2">
+            <div className="field"><label className="label">Time zone</label>
+              <select className="select" value={w.tz === 'host' ? 'host' : 'invitee'} onChange={(e) => setWin({ tz: e.target.value })}>
+                <option value="invitee">Invitee's time</option><option value="host">My time</option>
+              </select></div>
+            <div className="field"><label className="label">Days</label>
+              <select className="select" value={w.days === 'weekdays' ? 'weekdays' : 'all'} onChange={(e) => setWin({ days: e.target.value })}>
+                <option value="all">Every day</option><option value="weekdays">Weekdays only (Mon–Fri)</option>
+              </select></div>
+          </div>
+          <div className="hint" style={{ marginTop: -6, marginBottom: 12 }}>
+            If this step is reached outside {time12(w.start || '09:00')}–{time12(w.end || '20:00')}, the message waits and goes out when the hours open — no more 2 AM messages.
+          </div>
+        </>
+      )}
+      <div className="field"><label className="label">If sending fails</label>
+        <select className="select" value={Number(c.retries) || 0} onChange={(e) => set({ retries: Number(e.target.value) })}>
+          <option value={0}>Don't try again</option>
+          <option value={1}>Try again once (10 minutes later)</option>
+          <option value={2}>Try again up to 2 times</option>
+          <option value={3}>Try again up to 3 times</option>
+        </select>
+      </div>
+      {channel === 'email' && (
+        <label className="row check-line" style={{ alignItems: 'flex-start' }}>
+          <input type="checkbox" checked={!!c.attach_ics} onChange={(e) => set({ attach_ics: e.target.checked })} style={{ marginTop: 3 }} />
+          <span>Attach a calendar invite (.ics)<span className="hint" style={{ display: 'block', marginTop: 2 }}>
+            Invitees add the meeting to Google, Outlook or Apple Calendar in one click. Sent after a reschedule it updates the time; after a cancellation it removes the meeting.</span></span>
+        </label>
+      )}
+      <div className="row" style={{ marginTop: 12 }}>
+        <button type="button" className="btn btn-sm" onClick={test} disabled={busy}><Send /> {busy ? 'Sending…' : 'Send test to me'}</button>
+        <span className="hint" style={{ margin: 0 }}>Goes to {channel === 'email' ? 'your email' : 'your WhatsApp number'}, filled in with your latest booking.</span>
+      </div>
+    </div>
+  );
+}
 
 /* ============================== drawers ============================== */
 
@@ -239,6 +404,7 @@ function StepEditor({ step, onChange, events, waAccounts, emailAccounts }) {
         <VarChips onInsert={insert} />
         <label className="label">Preview</label>
         <div className="preview-mail"><b>{renderSample(c.subject)}</b><hr style={{ border: 'none', borderTop: '1px solid var(--border-soft)' }} />{renderSample(c.body)}</div>
+        <SendOptions step={step} set={set} channel="email" />
       </>
     );
   }
@@ -323,6 +489,7 @@ function StepEditor({ step, onChange, events, waAccounts, emailAccounts }) {
             )}
           </>
         )}
+        <SendOptions step={step} set={set} channel="whatsapp" />
       </>
     );
   }
@@ -429,35 +596,32 @@ function StepEditor({ step, onChange, events, waAccounts, emailAccounts }) {
   if (step.type === 'condition') {
     return (
       <>
-        <div className="field"><label className="label">Continue only if</label>
-          <select className="select" value={c.field} onChange={(e) => set({ field: e.target.value, value: '' })}>
-            {Object.entries(CONDITION_FIELDS).map(([k, l]) => <option key={k} value={k}>{l}</option>)}
-          </select>
-        </div>
-        <div className="field">
-          <select className="select" value={c.operator} onChange={(e) => set({ operator: e.target.value })}>
-            {Object.entries(OPERATORS).map(([k, l]) => <option key={k} value={k}>{l}</option>)}
-          </select>
-        </div>
-        {needsValue(c.operator) && (
-          <div className="field">
-            {c.field === 'event_type' ? (
-              <select className="select" value={c.value} onChange={(e) => set({ value: e.target.value })}>
-                <option value="">— choose event —</option>
-                {events.map((e) => <option key={e.id} value={e.id}>{e.name}</option>)}
-              </select>
-            ) : c.field === 'event_kind' ? (
-              <select className="select" value={c.value} onChange={(e) => set({ value: e.target.value })}>
-                <option value="one_on_one">One-on-one</option><option value="group">Group</option>
-              </select>
-            ) : (
-              <input className="input" value={c.value || ''} onChange={(e) => set({ value: e.target.value })} placeholder="value" />
-            )}
-          </div>
-        )}
-        <div className="info-box"><b>{conditionText(c, events)}</b> → continue. Otherwise the workflow stops for that booking.</div>
+        <RuleFields c={c} set={set} events={events} lead="Continue only if" />
+        <div className="info-box"><b>{conditionText(c, events)}</b> → continue. Otherwise the workflow stops for that booking.
+          Want different steps instead of stopping? Use <b>If / Else</b>.</div>
       </>
     );
+  }
+
+  if (step.type === 'branch') {
+    const yes = Number(c.then_count) || 0, no = Number(c.else_count) || 0;
+    return (
+      <>
+        <RuleFields c={c} set={set} events={events} lead="Check whether" />
+        <div className="branch-sum">
+          <div className="branch-sum-path yes"><CircleCheck size={15} /> <b>YES</b> · {yes} step{yes === 1 ? '' : 's'}</div>
+          <div className="branch-sum-path no"><CircleX size={15} /> <b>NO</b> · {no} step{no === 1 ? '' : 's'}</div>
+        </div>
+        <div className="info-box">
+          <b>{conditionText(c, events)}</b> → the <b>YES</b> path runs, otherwise the <b>NO</b> path. Afterwards the workflow continues
+          with the steps below both paths. Add steps to a path with its <b>+ Add step</b> button on the canvas.
+        </div>
+      </>
+    );
+  }
+
+  if (step.type === 'stop') {
+    return <div className="info-box">The workflow ends here for this booking — nothing after this step runs. Handy at the end of an <b>If / Else</b> path.</div>;
   }
 
   if (step.type === 'webhook') {
@@ -469,6 +633,14 @@ function StepEditor({ step, onChange, events, waAccounts, emailAccounts }) {
         <div className="info-box">
           Sends a <code>POST</code> with JSON: <code>workflow</code>, <code>trigger</code>, <code>booking</code> (invitee name, email, phone, times),
           <code> event_type</code>, <code>host</code> and all <code>variables</code>. Works with Zapier, Make, n8n, Pabbly or your own CRM.
+        </div>
+        <div className="field"><label className="label">If the URL doesn't answer with success</label>
+          <select className="select" value={Number(c.retries) || 0} onChange={(e) => set({ retries: Number(e.target.value) })}>
+            <option value={0}>Don't try again</option>
+            <option value={1}>Try again once (10 minutes later)</option>
+            <option value={2}>Try again up to 2 times</option>
+            <option value={3}>Try again up to 3 times</option>
+          </select>
         </div>
       </>
     );
@@ -515,12 +687,20 @@ export default function WorkflowBuilder() {
   const update = (patch) => { setWf((w) => ({ ...w, ...patch })); setDirty(true); };
   const setStep = (i, step) => update({ steps: wf.steps.map((s, j) => (j === i ? step : s)) });
   const setTrigger = (i, t) => update({ triggers: wf.triggers.map((x, j) => (j === i ? t : x)) });
-  const addStep = (type, at) => {
-    const steps = [...wf.steps];
+  const lanes = lanesOf(wf.steps);
+  // `lane`: add the step into that If / Else path
+  const addStep = (type, at, lane = null) => {
+    let steps = [...wf.steps];
     steps.splice(at, 0, { id: uid(), type, config: ACTIONS[type].defaults() });
+    if (lane) steps = resizePath(steps, lane, 1);
     update({ steps });
     setPicker(null);
     setSel({ kind: 'step', index: at });
+  };
+  // steps move only within their own path, and never across an If / Else block
+  const canMove = (i, d) => {
+    const j = i + d;
+    return j >= 0 && j < wf.steps.length && wf.steps[i].type !== 'branch' && wf.steps[j].type !== 'branch' && sameLane(lanes[i], lanes[j]);
   };
   const moveStep = (i, d) => {
     const steps = [...wf.steps];
@@ -528,10 +708,17 @@ export default function WorkflowBuilder() {
     update({ steps });
     setSel(null);
   };
-  const removeStep = (i) => { update({ steps: wf.steps.filter((_, j) => j !== i) }); setSel(null); };
+  const removeStep = (i) => {
+    let steps = wf.steps.filter((_, j) => j !== i);
+    if (lanes[i]) steps = resizePath(steps, lanes[i], -1);
+    if (wf.steps[i].type === 'branch' && pathLen(wf.steps[i], 'yes') + pathLen(wf.steps[i], 'no') > 0) toast('If / Else removed — the steps in its paths were kept');
+    update({ steps });
+    setSel(null);
+  };
   const duplicateStep = (i) => {
-    const steps = [...wf.steps];
+    let steps = [...wf.steps];
     steps.splice(i + 1, 0, { ...wf.steps[i], id: uid(), config: structuredClone(wf.steps[i].config) });
+    if (lanes[i]) steps = resizePath(steps, lanes[i], 1);
     update({ steps });
   };
 
@@ -552,8 +739,90 @@ export default function WorkflowBuilder() {
     } catch (e) { setErr(e.message); } finally { setBusy(false); }
   };
 
-  const actionGroups = Object.entries(ACTIONS).reduce((g, [k, m]) => ({ ...g, [m.group]: [...(g[m.group] || []), [k, m]] }), {});
+  // an If / Else can't go inside another If / Else path
+  const actionGroups = (inLane) => Object.entries(ACTIONS)
+    .filter(([k]) => !(inLane && k === 'branch'))
+    .reduce((g, [k, m]) => ({ ...g, [m.group]: [...(g[m.group] || []), [k, m]] }), {});
   const selected = sel?.kind === 'step' ? wf.steps[sel.index] : sel?.kind === 'trigger' ? wf.triggers[sel.index] : null;
+  const card = (s, i) => {
+    const m = ACTIONS[s.type];
+    const isSel = sel?.kind === 'step' && sel.index === i;
+    return (
+      <div className={`flow-card${isSel ? ' on' : ''}`} style={{ '--c': m.color }}
+        onClick={(e) => { e.stopPropagation(); setSel({ kind: 'step', index: i }); }}>
+        <span className="flow-card-icon"><m.icon size={18} /></span>
+        <div className="flow-card-text">
+          <b>{m.label}</b>
+          <span>{s.type === 'condition' ? conditionText(s.config, events)
+            : s.type === 'branch' ? conditionText(s.config, events) : m.summary(s.config)}</span>
+        </div>
+        <Menu items={[
+          { label: 'Edit', icon: Pencil, onClick: () => setSel({ kind: 'step', index: i }) },
+          s.type !== 'branch' && { label: 'Duplicate', icon: Copy, onClick: () => duplicateStep(i) },
+          { label: 'Move up', icon: ArrowUp, onClick: () => moveStep(i, -1), disabled: !canMove(i, -1) },
+          { label: 'Move down', icon: ArrowDown, onClick: () => moveStep(i, 1), disabled: !canMove(i, 1) },
+          { label: 'Delete', icon: Trash2, onClick: () => removeStep(i), danger: true },
+        ]} />
+      </div>
+    );
+  };
+
+  /** The step list, with each If / Else drawn as two side-by-side paths. */
+  const renderFlow = () => {
+    const out = [];
+    const colorOf = (k) => (wf.steps[k] ? ACTIONS[wf.steps[k].type].color : '#94a3b8');
+    for (let i = 0; i < wf.steps.length; i++) {
+      const s = wf.steps[i];
+      if (s.type !== 'branch') {
+        out.push(
+          <div key={s.id} className="flow-item">
+            {card(s, i)}
+            <Connector color={colorOf(i + 1)} onAdd={() => setPicker({ kind: 'action', at: i + 1 })} />
+          </div>
+        );
+        continue;
+      }
+      const yes = pathLen(s, 'yes'), no = pathLen(s, 'no');
+      const path = (side, from, count) => {
+        const lane = { at: i, side };
+        return (
+          <div className={`branch-lane ${side}`}>
+            <div className="branch-lane-head">
+              {side === 'yes' ? <><CircleCheck size={14} /> YES</> : <><CircleX size={14} /> NO</>}
+              <span>{side === 'yes' ? 'rule met' : 'otherwise'}</span>
+            </div>
+            {count > 0 && <Connector color={colorOf(from)} onAdd={() => setPicker({ kind: 'action', at: from, lane })} title={`Add a step at the top of the ${side.toUpperCase()} path`} />}
+            {Array.from({ length: count }, (_, k) => from + k).filter((k) => k < wf.steps.length).map((k) => (
+              <div key={wf.steps[k].id} className="flow-item">
+                {card(wf.steps[k], k)}
+                {k < from + count - 1 && <Connector color={colorOf(k + 1)} onAdd={() => setPicker({ kind: 'action', at: k + 1, lane })} />}
+              </div>
+            ))}
+            <button className={`branch-add ${side}`} onClick={(e) => { e.stopPropagation(); setPicker({ kind: 'action', at: from + count, lane }); }}>
+              <Plus size={13} /> Add step{count ? '' : ` to ${side.toUpperCase()}`}
+            </button>
+            {count === 0 && <div className="branch-empty">Nothing here — continues below</div>}
+          </div>
+        );
+      };
+      const end = i + yes + no;
+      out.push(
+        <div key={s.id} className="flow-item">
+          {card(s, i)}
+          <div className="branch-split"><div className="flow-line" /></div>
+          <div className="branch-lanes">
+            {path('yes', i + 1, yes)}
+            {path('no', i + yes + 1, no)}
+          </div>
+          <div className="branch-join"><GitMerge size={13} /> Paths join</div>
+          <Connector color={colorOf(end + 1)} onAdd={() => setPicker({ kind: 'action', at: end + 1 })} />
+        </div>
+      );
+      i = end;
+    }
+    return out;
+  };
+
   const usedTypes = wf.triggers.map((t) => t.type);
   const freeTypes = Object.keys(TRIGGERS).filter((k) => !usedTypes.includes(k));
   const removeTrigger = (i) => { update({ triggers: wf.triggers.filter((_, j) => j !== i) }); setSel(null); };
@@ -615,32 +884,8 @@ export default function WorkflowBuilder() {
               </>
             ) : (
               <>
-                <Connector color={ACTIONS[wf.steps[0].type].color} onAdd={(e) => { setPicker({ kind: 'action', at: 0 }); }} />
-                {wf.steps.map((s, i) => {
-                  const m = ACTIONS[s.type];
-                  const next = wf.steps[i + 1];
-                  const isSel = sel?.kind === 'step' && sel.index === i;
-                  return (
-                    <div key={s.id} className="flow-item">
-                      <div className={`flow-card${isSel ? ' on' : ''}`} style={{ '--c': m.color }}
-                        onClick={(e) => { e.stopPropagation(); setSel({ kind: 'step', index: i }); }}>
-                        <span className="flow-card-icon"><m.icon size={18} /></span>
-                        <div className="flow-card-text">
-                          <b>{m.label}</b>
-                          <span>{s.type === 'condition' ? conditionText(s.config, events) : m.summary(s.config)}</span>
-                        </div>
-                        <Menu items={[
-                          { label: 'Edit', icon: Pencil, onClick: () => setSel({ kind: 'step', index: i }) },
-                          { label: 'Duplicate', icon: Copy, onClick: () => duplicateStep(i) },
-                          { label: 'Move up', icon: ArrowUp, onClick: () => moveStep(i, -1), disabled: i === 0 },
-                          { label: 'Move down', icon: ArrowDown, onClick: () => moveStep(i, 1), disabled: i === wf.steps.length - 1 },
-                          { label: 'Delete', icon: Trash2, onClick: () => removeStep(i), danger: true },
-                        ]} />
-                      </div>
-                      <Connector color={next ? ACTIONS[next.type].color : '#94a3b8'} onAdd={() => setPicker({ kind: 'action', at: i + 1 })} />
-                    </div>
-                  );
-                })}
+                <Connector color={ACTIONS[wf.steps[0].type].color} onAdd={() => setPicker({ kind: 'action', at: 0 })} />
+                {renderFlow()}
                 <div className="flow-end"><Flag size={13} /> End</div>
               </>
             )}
@@ -679,7 +924,8 @@ export default function WorkflowBuilder() {
       </div>
 
       {picker?.kind === 'action' && (
-        <Picker title="Add an action" groups={actionGroups} onClose={() => setPicker(null)} onPick={(type) => addStep(type, picker.at)} />
+        <Picker title={picker.lane ? `Add a step to the ${picker.lane.side.toUpperCase()} path` : 'Add an action'} groups={actionGroups(!!picker.lane)}
+          onClose={() => setPicker(null)} onPick={(type) => addStep(type, picker.at, picker.lane)} />
       )}
       {picker?.kind === 'trigger' && (
         <Picker title={wf.triggers.length ? 'Add another trigger' : 'Start this workflow when…'}

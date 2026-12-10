@@ -58,9 +58,10 @@ export async function verifySmtp(smtp) {
   await transport(smtp).verify();
 }
 
-export async function sendEmail(smtp, { to, subject, text, html }) {
+/** `icalEvent` (optional): { method, filename, content } - a calendar invite recipients can add with one click. */
+export async function sendEmail(smtp, { to, subject, text, html, icalEvent }) {
   if (!smtp) return { simulated: true };
-  const info = await transport(smtp).sendMail({ from: smtp.from || smtp.user, replyTo: smtp.replyTo, to, subject, text, html });
+  const info = await transport(smtp).sendMail({ from: smtp.from || smtp.user, replyTo: smtp.replyTo, to, subject, text, html, ...(icalEvent ? { icalEvent } : {}) });
   return { id: info.messageId };
 }
 

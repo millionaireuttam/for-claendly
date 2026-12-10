@@ -446,3 +446,32 @@ button, input, select, textarea { font: inherit; color: inherit; }
   .form-builder { grid-template-columns: 1fr; }
   .form-preview { position: static; }
 }
+
+/* ---------- workflow If / Else paths ---------- */
+.branch-split { height: 18px; display: flex; justify-content: center; --c: #7c3aed; }
+.branch-split .flow-line { height: 100%; }
+.branch-lanes { display: flex; gap: 18px; align-items: flex-start; border-top: 2px solid #c4b5fd; padding-top: 14px; }
+.branch-lane { display: flex; flex-direction: column; align-items: center; min-width: 262px; padding: 10px 14px 14px; border-radius: 14px; border: 1px dashed; }
+.branch-lane.yes { border-color: #86d6a8; background: rgba(22, 163, 74, .05); }
+.branch-lane.no { border-color: #f3a6b4; background: rgba(225, 29, 72, .04); }
+.branch-lane-head { display: inline-flex; align-items: center; gap: 6px; font-size: 12px; font-weight: 800; letter-spacing: .04em; padding: 4px 10px; border-radius: 20px; background: #fff; }
+.branch-lane-head span { font-weight: 500; letter-spacing: 0; color: var(--muted); }
+.branch-lane.yes .branch-lane-head { color: #15803d; border: 1px solid #86d6a8; }
+.branch-lane.no .branch-lane-head { color: #be123c; border: 1px solid #f3a6b4; }
+.branch-lane > .flow-item:first-of-type { margin-top: 0; }
+.branch-lane .branch-lane-head + .branch-add { margin-top: 12px; }
+.branch-add { display: inline-flex; align-items: center; gap: 5px; margin-top: 10px; border: 1px dashed; background: #fff; border-radius: 9px; padding: 6px 12px; font-size: 12px; font-weight: 700; cursor: pointer; }
+.branch-add.yes { border-color: #86d6a8; color: #15803d; }
+.branch-add.no { border-color: #f3a6b4; color: #be123c; }
+.branch-add:hover { background: #f8fbff; }
+.branch-empty { font-size: 12px; color: var(--muted); margin-top: 6px; }
+.branch-join { display: inline-flex; align-items: center; gap: 6px; margin-top: 14px; font-size: 12px; font-weight: 700; color: #6d28d9; background: #fff; border: 1px solid #c4b5fd; border-radius: 20px; padding: 5px 12px; }
+.branch-sum { display: flex; gap: 10px; margin-bottom: 14px; }
+.branch-sum-path { flex: 1; display: inline-flex; align-items: center; gap: 6px; padding: 8px 10px; border-radius: 8px; font-size: 13px; }
+.branch-sum-path.yes { background: rgba(22, 163, 74, .08); color: #15803d; }
+.branch-sum-path.no { background: rgba(225, 29, 72, .07); color: #be123c; }
+
+/* ---------- workflow send options ---------- */
+.send-options { margin-top: 18px; border-top: 1px solid var(--border-soft); padding-top: 14px; }
+.send-options-title { font-weight: 700; font-size: 14px; margin-bottom: 10px; }
+.check-line { gap: 10px; margin-bottom: 12px; font-size: 14px; cursor: pointer; }
