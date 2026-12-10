@@ -13,7 +13,7 @@ const blank = (kind) => ({
   location_type: 'google_meet', location_value: '', color: kind === 'group' ? '#0ae8f0' : '#8247f5',
   buffer_before: 0, buffer_after: 0, min_notice_minutes: 240, max_days_ahead: 60, slot_interval: '', active: true,
   availability_mode: 'default', weekly_hours: [], date_overrides: [], date_range_start: '', date_range_end: '',
-  booking_form: defaultForm(),
+  booking_form: defaultForm(), redirect_url: '',
 });
 
 const LOCATION_HINT = {
@@ -165,6 +165,12 @@ export default function EventTypeEditor() {
             <div className="field"><label className="label">Bookable until date (optional)</label><input type="date" className="input" {...inp('date_range_end')} /></div>
           </div>
           <div className="hint" style={{ marginTop: -6 }}>Leave empty to keep the event open on a rolling basis ({f.max_days_ahead} days ahead).</div>
+
+          <div className="field" style={{ marginTop: 18 }}>
+            <label className="label">Redirect URL (optional)</label>
+            <input type="url" className="input" placeholder="https://yourwebsite.com/thank-you" maxLength={2000} {...inp('redirect_url')} />
+            <div className="hint">After booking, invitees are taken to this page instead of staying on the confirmation screen. Leave empty to show the confirmation.</div>
+          </div>
 
           <div className="row" style={{ marginTop: 24 }}>
             <label className="row" style={{ gap: 8 }}>

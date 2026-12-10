@@ -52,6 +52,7 @@ CREATE TABLE IF NOT EXISTS event_types (
   date_range_start text,
   date_range_end text,
   booking_form text,
+  redirect_url text,
   UNIQUE (user_id, slug)
 );
 

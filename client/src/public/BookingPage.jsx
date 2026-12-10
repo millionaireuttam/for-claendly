@@ -56,6 +56,14 @@ export default function BookingPage({ singleUse, reschedule }) {
   };
   useEffect(loadSlots, [data, month]);
 
+  // After a new booking, send the invitee to the host's redirect page (if set) after a short pause.
+  const redirectTo = !reschedule && step === 'done' ? data?.event?.redirect_url : null;
+  useEffect(() => {
+    if (!redirectTo) return;
+    const t = setTimeout(() => window.location.assign(redirectTo), 3000);
+    return () => clearTimeout(t);
+  }, [redirectTo]);
+
   const byDay = useMemo(() => {
     const g = {};
     for (const s of slots || []) (g[dateKey(s.start, tz)] ||= []).push(s);
@@ -121,6 +129,11 @@ export default function BookingPage({ singleUse, reschedule }) {
           <div className="check"><Check size={28} /></div>
           <h2>{reschedule ? 'Your meeting has been rescheduled' : 'You are scheduled'}</h2>
           <p className="muted">{reschedule ? `${host.name} has been notified about the new time.` : `A confirmation has been sent to ${form.email}.`}</p>
+          {redirectTo && (
+            <p className="small" style={{ marginTop: 8 }}>
+              Taking you to the next page… <a href={redirectTo}>Continue now</a>
+            </p>
+          )}
           <div className="panel panel-pad" style={{ textAlign: 'left', maxWidth: 440, margin: '20px auto' }}>
             <h3 style={{ marginBottom: 12 }}>{event.name}</h3>
             <div className="info-line"><Users /> {host.name}</div>

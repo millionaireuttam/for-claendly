@@ -111,6 +111,17 @@ export const parseEvent = (e) => e && {
   booking_form: formFor(e),
 };
 
+/** Optional page to send invitees to after they book: a full http(s) link, or null. */
+function redirectUrl(v) {
+  const s = String(v ?? '').trim();
+  if (!s) return null;
+  let u;
+  try { u = new URL(s); } catch { u = null; }
+  if (!u || !['http:', 'https:'].includes(u.protocol) || (!u.hostname.includes('.') && u.hostname !== 'localhost') || s.length > 2000)
+    throw new Error('Redirect URL: enter a full link starting with https://');
+  return u.href;
+}
+
 async function eventFields(body, userId, id) {
   const b = body || {};
   if (!b.name?.trim()) throw new Error('Event name is required.');
@@ -131,6 +142,7 @@ async function eventFields(body, userId, id) {
     slot_interval: b.slot_interval ? Math.max(5, int(b.slot_interval)) : null,
     active: b.active === undefined ? 1 : b.active ? 1 : 0,
     booking_form: JSON.stringify(normalizeForm(b.booking_form)),
+    redirect_url: redirectUrl(b.redirect_url),
     ...availabilityFields(b),
   };
 }

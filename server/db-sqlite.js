@@ -293,6 +293,7 @@ addColumn('bookings', 'reschedule_reason', 'TEXT');
 /* ---------- Booking form: questions per event, answers per booking (server/forms.js) ---------- */
 addColumn('event_types', 'booking_form', 'TEXT');   // JSON [{id,type,label,required,options,...}]; NULL = default form
 addColumn('bookings', 'answers', 'TEXT');           // JSON [{id,label,type,value}]
+addColumn('event_types', 'redirect_url', 'TEXT');  // optional: send invitees here after they book
 
 /* ---------- Triggers: Event booked / Meeting cancelled / Meeting rescheduled ----------
  * Each trigger now says which event types it is for ({all_events, event_type_ids}).

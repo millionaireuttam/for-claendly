@@ -25,6 +25,7 @@ const eventInfo = async (et) => ({
   max_invitees: et.max_invitees, location_type: et.location_type, location_label: LOCATION_LABELS[et.location_type],
   location_value: ['in_person', 'phone'].includes(et.location_type) ? et.location_value : '',
   color: et.color, requires_phone: await requiresPhone(et), form: formFor(et),
+  redirect_url: et.redirect_url || null,
 });
 
 r.get('/u/:username', async (req, res) => {
