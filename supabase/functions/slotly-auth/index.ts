@@ -1,9 +1,9 @@
 // slotly-auth: receives sign-ups and logins from the Slotly server.
 //
 // Only the Slotly server calls this function. It proves itself with the
-// `x-slotly-secret` header, whose SHA-256 is SECRET_SHA256 below (the secret
-// itself lives only in Slotly's .env as SUPABASE_FUNCTION_SECRET).
-// The hash is filled in at deploy time: `node scripts/supabase-secret.mjs` prints it.
+// `x-slotly-secret` header, whose SHA-256 must be one of SECRET_SHA256S below (the
+// secret itself lives only in each server's env as SUPABASE_FUNCTION_SECRET).
+// The hashes are filled in at deploy time (comma-separated): `node scripts/supabase-secret.mjs` prints one.
 //
 // Actions (POST JSON { action, ... }):
 //   ping                               -> { ok: true }
@@ -13,7 +13,8 @@
 //   sync_rows   { table, rows, deletes } -> copy event_types / bookings / messages rows (by slotly_id)
 import "jsr:@supabase/functions-js/edge-runtime.d.ts";
 
-const SECRET_SHA256 = "__SECRET_SHA256__";
+// One hash per Slotly server allowed to call (e.g. the local app and the Vercel app), comma-separated.
+const SECRET_SHA256S = "__SECRET_SHA256__".split(",").map((s) => s.trim()).filter(Boolean);
 const SB_URL = Deno.env.get("SUPABASE_URL") ?? "";
 const SERVICE_KEY = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY") || firstSecretKey();
 const EVENTS = new Set(["signup", "login", "login_failed"]);
@@ -233,7 +234,8 @@ async function syncRows(table: string, rows: unknown, deletes: unknown) {
 Deno.serve(async (req) => {
   if (req.method !== "POST") return reply(405, { error: "method_not_allowed" });
   const given = req.headers.get("x-slotly-secret") ?? "";
-  if (!given || !sameString(await sha256Hex(given), SECRET_SHA256)) return reply(401, { error: "unauthorized" });
+  const givenHash = given ? await sha256Hex(given) : "";
+  if (!givenHash || !SECRET_SHA256S.some((h) => sameString(givenHash, h))) return reply(401, { error: "unauthorized" });
   if (!SB_URL || !SERVICE_KEY) return reply(500, { error: "missing_service_key", message: "Service key not available to the function" });
 
   let body: any;
