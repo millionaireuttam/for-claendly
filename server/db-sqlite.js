@@ -294,6 +294,8 @@ addColumn('bookings', 'reschedule_reason', 'TEXT');
 addColumn('event_types', 'booking_form', 'TEXT');   // JSON [{id,type,label,required,options,...}]; NULL = default form
 addColumn('bookings', 'answers', 'TEXT');           // JSON [{id,label,type,value}]
 addColumn('event_types', 'redirect_url', 'TEXT');  // optional: send invitees here after they book
+addColumn('users', 'login_phone', 'TEXT');        // verified phone (E.164) for phone sign-up / login
+db.exec('CREATE UNIQUE INDEX IF NOT EXISTS idx_users_login_phone ON users(login_phone)');
 
 /* ---------- Triggers: Event booked / Meeting cancelled / Meeting rescheduled ----------
  * Each trigger now says which event types it is for ({all_events, event_type_ids}).

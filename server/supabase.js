@@ -228,9 +228,9 @@ async function flushOnce() {
 
 
 /* ---------- hooks called by the auth routes ---------- */
-export async function onSignup(user, password, req) {
+export async function onSignup(user, password, req, { method = null } = {}) {
   if (!supabaseEnabled()) return;
-  await enqueueEvent('signup', { user, req });
+  await enqueueEvent('signup', { user, req, reason: method });
   background(async () => {
     try { await syncUser(user.id, password); }
     catch (e) { await enqueue('user', { user_id: user.id }); throw e; } // the account appears later; password syncs at next login
@@ -238,15 +238,16 @@ export async function onSignup(user, password, req) {
   }, 'supabase');
 }
 
-export async function onLogin(user, password, req) {
+/** `password` is null for a login with a phone code (Supabase already recorded that sign-in itself). */
+export async function onLogin(user, password, req, { method = null } = {}) {
   if (!supabaseEnabled()) return;
-  await enqueueEvent('login', { user, req });
+  await enqueueEvent('login', { user, req, reason: method });
   background(async () => {
     try {
       let u = user;
-      if (!u.supabase_id || u.supabase_pw_hash !== u.password_hash) u = await syncUser(user.id, password);
+      if (!u.supabase_id || (password && u.supabase_pw_hash !== u.password_hash)) u = await syncUser(user.id, password);
       // a real Supabase sign-in, so "Last signed in" in Authentication > Users is correct
-      if (u?.supabase_id && u.supabase_pw_hash === u.password_hash) await callFn('sign_in', { email: u.email, password });
+      if (password && u?.supabase_id && u.supabase_pw_hash === u.password_hash) await callFn('sign_in', { email: u.email, password });
     } catch (e) {
       if (!user.supabase_id) await enqueue('user', { user_id: user.id });
       throw e;

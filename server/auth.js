@@ -11,6 +11,7 @@ export function hashPassword(pw) {
 }
 
 export function verifyPassword(pw, stored) {
+  if (!stored || !stored.includes(':') || !pw) return false; // accounts made with a phone code have no password
   const [salt, hash] = stored.split(':');
   const a = Buffer.from(hash, 'hex');
   const b = scryptSync(pw, salt, 64);
@@ -42,4 +43,5 @@ export async function requireAuth(req, res, next) {
 export const publicUser = (u) => ({
   id: u.id, name: u.name, email: u.email, username: u.username,
   timezone: u.timezone, phone: u.phone, welcome_message: u.welcome_message,
+  login_phone: u.login_phone || null, has_password: !!u.password_hash,
 });

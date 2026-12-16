@@ -17,6 +17,7 @@ function dtf(tz) {
 }
 
 export function isValidTz(tz) {
+  if (typeof tz !== 'string' || !tz.trim()) return false;
   try {
     new Intl.DateTimeFormat('en-US', { timeZone: tz });
     return true;

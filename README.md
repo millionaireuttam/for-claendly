@@ -164,6 +164,18 @@ Setup (sync stays off until both `.env` values are set):
 4. Put that hash in place of `__SECRET_SHA256__` in [`supabase/functions/slotly-auth/index.ts`](supabase/functions/slotly-auth/index.ts). Deploy the function with JWT verification **off**, because it checks the secret itself: `supabase functions deploy slotly-auth --no-verify-jwt`.
 5. Set `SUPABASE_URL=https://<project-ref>.supabase.co` in `.env`, then run `scripts\update-app.cmd`.
 
+### Sign up / log in with a phone number
+The sign-up and login pages have an **Email | Phone number** switch.
+- **Sign up with a phone:** full name, email (for booking notifications) and mobile number with country code
+  → **Send code** → type the code from the SMS → the account is created. No password needed.
+- **Log in with a phone:** mobile number → code → logged in. Works for accounts created with a phone.
+- Supabase Auth creates and checks the codes; the SMS goes out through Supabase's **Send SMS hook**
+  (here MyOTP.App). Slotly only needs `SUPABASE_URL` and the public `SUPABASE_PUBLISHABLE_KEY`
+  (or `SUPABASE_ANON_KEY`); no SMS-provider key is stored in the app. Without them the Phone tab is hidden.
+- The verified number is saved as the account's login phone (`users.login_phone`, unique) and as its WhatsApp number.
+- Supabase's own limits apply (one code per number every 60 seconds by default, and limits on attempts).
+- Sign-ups and logins by phone appear in `login_events` with reason `phone`.
+
 ### Booking form (per event)
 Open an event and click **Booking form**, next to One-on-one / Group. There you choose the questions invitees answer when they book that event. Other events keep their own forms.
 - Answer types: short answer, paragraph, email, phone number, number, checkboxes (pick many), radio buttons (pick one), dropdown, date, link/URL.

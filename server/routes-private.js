@@ -8,6 +8,7 @@ import { resolveSmtp, resolveWa } from './notify.js';
 import { parseWorkflow, rescheduleWorkflow, onBookingCancelled, processDueMessages, validateFlow, sendTestStep } from './workflows.js';
 import { onSignup, onLogin, onLoginFailed, onProfileChanged, supabaseStatus } from './supabase.js';
 import { background } from './bg.js';
+import { phoneOtpEnabled, normalizePhone, maskPhone, sendCode, verifyCode } from './phone-otp.js';
 import { normalizeForm, formFor } from './forms.js';
 
 export const RESERVED = new Set(['app', 'api', 'login', 'signup', 'd', 'booking', 'assets', 'admin', 'static']);
@@ -40,12 +41,98 @@ r.post('/auth/signup', async (req, res) => {
 r.post('/auth/login', async (req, res) => {
   const { email, password } = req.body || {};
   const user = await q.get('SELECT * FROM users WHERE email = ?', String(email || '').trim().toLowerCase());
+  if (user && !user.password_hash && user.login_phone) {
+    await onLoginFailed(email, 'phone_only_account', req);
+    return bad(res, 'This account signs in with a code sent to your phone. Choose "Phone number" above.', 401);
+  }
   if (!user || !verifyPassword(String(password || ''), user.password_hash)) {
     await onLoginFailed(email, user ? 'wrong_password' : 'unknown_email', req);
     return bad(res, 'Invalid email or password.', 401);
   }
   await onLogin(user, String(password), req);
   res.json({ token: signToken(user), user: publicUser(user) });
+});
+
+/* ---------------- Phone sign-up / login (one-time code by SMS) ---------------- */
+// which sign-in methods this server offers (the login and sign-up pages ask)
+r.get('/auth/options', (req, res) => res.json({ phone: phoneOtpEnabled() }));
+
+const EMAIL_RE = /^\S+@\S+\.\S+$/;
+const phoneUser = (p) => q.get('SELECT * FROM users WHERE login_phone = ?', p);
+
+/** Step 1: text a code. Body: { mode: 'signup' | 'login', phone, email? } */
+r.post('/auth/phone/start', async (req, res) => {
+  if (!phoneOtpEnabled()) return bad(res, 'Signing in with a phone number is not available right now.');
+  const { mode, email } = req.body || {};
+  const phone = normalizePhone(req.body?.phone);
+  if (!phone) return bad(res, 'Enter your mobile number with the country code, e.g. +91 98765 43210.');
+  const existing = await phoneUser(phone);
+  if (mode === 'login' && !existing) return bad(res, 'No account uses this number yet. Sign up first, or log in with your email.', 404);
+  if (mode !== 'login') {
+    if (existing) return bad(res, 'This number already has an account. Log in instead.');
+    if (email && await q.get('SELECT 1 FROM users WHERE email = ?', String(email).trim().toLowerCase()))
+      return bad(res, 'An account with this email already exists. Log in instead.');
+  }
+  try {
+    await sendCode(phone);
+    res.json({ sent: true, phone, shown: maskPhone(phone) });
+  } catch (e) {
+    if (e.detail) console.error('[phone-otp] send failed:', e.detail);
+    bad(res, e.message, e.status || 400);
+  }
+});
+
+/** Step 2: check the code, then sign up or log in.
+ *  Body: { mode, phone, code } + for sign-up { name, email, timezone } */
+r.post('/auth/phone/verify', async (req, res) => {
+  if (!phoneOtpEnabled()) return bad(res, 'Signing in with a phone number is not available right now.');
+  const b = req.body || {};
+  const signup = b.mode !== 'login';
+  const phone = normalizePhone(b.phone);
+  const code = String(b.code || '').replace(/\s/g, '');
+  if (!phone) return bad(res, 'Enter your mobile number with the country code.');
+  if (!/^\d{4,8}$/.test(code)) return bad(res, 'Enter the code from the SMS.');
+  const em = String(b.email || '').trim().toLowerCase();
+  if (signup) {
+    // check the form before using up the code
+    if (!b.name?.trim()) return bad(res, 'Enter your full name.');
+    if (!EMAIL_RE.test(em)) return bad(res, 'Enter a valid email — booking notifications are sent there.');
+    if (await q.get('SELECT 1 FROM users WHERE email = ?', em)) return bad(res, 'An account with this email already exists. Log in instead.');
+    if (await phoneUser(phone)) return bad(res, 'This number already has an account. Log in instead.');
+  } else if (!await phoneUser(phone)) {
+    return bad(res, 'No account uses this number yet. Sign up first.', 404);
+  }
+
+  let v;
+  try { v = await verifyCode(phone, code); } catch (e) {
+    if (e.wrongCode) await onLoginFailed(null, `phone_code_${signup ? 'signup' : 'login'}`, req);
+    return bad(res, e.message, e.status || 400);
+  }
+
+  if (!signup) {
+    const user = await phoneUser(phone);
+    await onLogin(user, null, req, { method: 'phone' });
+    return res.json({ token: signToken(user), user: publicUser(user) });
+  }
+  try {
+    let base = slugify(b.name) || 'user';
+    if (RESERVED.has(base)) base += '-1';
+    let username = base, i = 1;
+    while (await q.get('SELECT 1 FROM users WHERE username = ?', username)) username = `${base}-${++i}`;
+    const tz = isValidTz(b.timezone) ? b.timezone : 'UTC';
+    // no password: this account signs in with a code sent to its phone (or sets a password later)
+    const { id } = await q.run(
+      'INSERT INTO users (name, email, password_hash, username, timezone, phone, login_phone, supabase_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?)',
+      b.name.trim(), em, '', username, tz, phone, phone, v.supabase_id);
+    await seedNewUser(id);
+    const user = await q.get('SELECT * FROM users WHERE id = ?', id);
+    await onSignup(user, null, req, { method: 'phone' });
+    res.json({ token: signToken(user), user: publicUser(user) });
+  } catch (e) {
+    // two sign-ups racing for the same number / email
+    if (/unique|duplicate/i.test(e.message)) return bad(res, 'This number or email already has an account. Log in instead.');
+    throw e;
+  }
 });
 
 r.use(requireAuth);

@@ -495,3 +495,12 @@ button, input, select, textarea { font: inherit; color: inherit; }
   .topbar { display: none; }
   .builder { height: calc(100vh - 53px); }
 }
+
+/* ---------- sign-up / login: email or phone ---------- */
+.auth-methods { display: flex; gap: 4px; background: #f1f4f9; border-radius: 10px; padding: 4px; margin-bottom: 18px; }
+.auth-methods button { flex: 1; display: inline-flex; align-items: center; justify-content: center; gap: 6px; border: none; background: none; border-radius: 8px; padding: 9px 10px; font: inherit; font-size: 14px; font-weight: 600; color: var(--muted); cursor: pointer; }
+.auth-methods button.on { background: #fff; color: var(--text); box-shadow: 0 1px 4px rgba(10,37,64,.12); }
+.otp-input { font-size: 22px; letter-spacing: .35em; text-align: center; font-variant-numeric: tabular-nums; }
+.otp-actions { display: flex; justify-content: space-between; margin-top: 12px; }
+.link-btn { display: inline-flex; align-items: center; gap: 4px; border: none; background: none; padding: 0; font: inherit; font-size: 13px; color: var(--blue); cursor: pointer; }
+.link-btn:disabled { color: var(--muted); cursor: default; }
