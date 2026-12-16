@@ -1,7 +1,7 @@
-import { useState, useRef, useEffect } from 'react';
+import { useState, useRef, useEffect, useCallback } from 'react';
 import { NavLink, useNavigate, useLocation } from 'react-router-dom';
-import { Link2, CalendarDays, Clock, Users, Workflow, Blocks, Plus, UserCircle, LogOut, MessageCircle, Mail, Menu, X, CreditCard } from 'lucide-react';
-import { useAuth } from '../App.jsx';
+import { Link2, CalendarDays, Clock, Users, Workflow, Blocks, Plus, UserCircle, LogOut, MessageCircle, Mail, Menu, X, CreditCard, ExternalLink, Copy, ChevronDown } from 'lucide-react';
+import { useAuth, useToast } from '../App.jsx';
 
 const NAV = [
   { to: '/app/scheduling', label: 'Scheduling', icon: Link2 },
@@ -52,6 +52,59 @@ export function CreateMenu({ className = 'create-btn', label = 'Create', align }
   );
 }
 
+const initials = (name, email) => {
+  const parts = String(name || '').trim().split(/\s+/).filter(Boolean);
+  if (parts.length) return (parts[0][0] + (parts.length > 1 ? parts[parts.length - 1][0] : '')).toUpperCase();
+  return String(email || '?')[0].toUpperCase();
+};
+
+/** Round profile button (initials) with a menu: account, booking page, log out. */
+export function ProfileMenu({ compact = false }) {
+  const { user, logout } = useAuth();
+  const toast = useToast();
+  const nav = useNavigate();
+  const [open, setOpen] = useState(false);
+  const ref = useClickOutside(useCallback(() => setOpen(false), []));
+  useEffect(() => {
+    if (!open) return;
+    const onKey = (e) => e.key === 'Escape' && setOpen(false);
+    document.addEventListener('keydown', onKey);
+    return () => document.removeEventListener('keydown', onKey);
+  }, [open]);
+  if (!user) return null;
+  const page = `${window.location.origin}/${user.username}`;
+  const go = (path) => { setOpen(false); nav(path); };
+  const copy = async () => {
+    setOpen(false);
+    try { await navigator.clipboard.writeText(page); toast('Booking link copied'); } catch { toast(page); }
+  };
+  return (
+    <div className="menu-wrap profile" ref={ref}>
+      <button className="profile-btn" onClick={() => setOpen((o) => !o)} aria-haspopup="menu" aria-expanded={open}
+        aria-label={`Profile menu for ${user.name || user.email}`} title={user.name || user.email}>
+        <span className="avatar">{initials(user.name, user.email)}</span>
+        {!compact && <ChevronDown size={15} className="profile-caret" />}
+      </button>
+      {open && (
+        <div className="menu profile-menu" role="menu">
+          <div className="profile-head">
+            <span className="avatar lg">{initials(user.name, user.email)}</span>
+            <div style={{ minWidth: 0 }}>
+              <b>{user.name || 'Your account'}</b>
+              <span>{user.email}</span>
+            </div>
+          </div>
+          <button role="menuitem" onClick={() => go('/app/account')}><UserCircle /> Account settings</button>
+          <a role="menuitem" href={`/${user.username}`} target="_blank" rel="noreferrer" onClick={() => setOpen(false)}><ExternalLink /> View booking page</a>
+          <button role="menuitem" onClick={copy}><Copy /> Copy booking link</button>
+          <div className="menu-sep" />
+          <button role="menuitem" className="danger" onClick={() => { setOpen(false); logout(); nav('/login'); }}><LogOut /> Log out</button>
+        </div>
+      )}
+    </div>
+  );
+}
+
 export default function Layout({ children }) {
   const { logout } = useAuth();
   const nav = useNavigate();
@@ -70,6 +123,8 @@ export default function Layout({ children }) {
       <header className="mobile-bar">
         <button className="hamburger" aria-label="Open menu" aria-expanded={open} onClick={() => setOpen(true)}><Menu size={22} /></button>
         <div className="brand"><div className="brand-logo" /> Slotly</div>
+        <div className="spacer" />
+        <ProfileMenu compact />
       </header>
       <div className="nav-backdrop" onClick={() => setOpen(false)} />
       <aside className="sidebar">
@@ -93,7 +148,10 @@ export default function Layout({ children }) {
           </button>
         </div>
       </aside>
-      <main className="main">{children}</main>
+      <main className="main">
+        <div className="topbar"><ProfileMenu /></div>
+        {children}
+      </main>
     </div>
   );
 }
