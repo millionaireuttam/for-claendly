@@ -188,6 +188,15 @@ The login page has a **Forgot password?** link (`/forgot-password`) with two way
   new password → logged in. The account is found by its login phone, or by the phone saved in its profile.
 - After a reset you are logged in right away; the old password stops working.
 
+### Confirm your email (sent at sign-up)
+Every new account (email or phone sign-up) gets a **"Welcome to Slotly — please confirm your email"** message
+with a **Confirm my email** button (link to `/confirm-email?token=…`, valid 3 days) and the new booking page link.
+- The account works right away. Until the link is clicked, the app shows a small reminder at the top
+  ("Please confirm your email… **Resend**"). Resend is limited to once a minute; a new link replaces older ones.
+- Uses the same platform mailbox as password resets (`SMTP_*`). Without it, no email is sent and no reminder shows.
+- `users.email_confirmed`: empty = account from before this feature (no reminder), 0 = waiting, 1 = confirmed.
+  Links are stored as a SHA-256 hash in `email_confirmations`.
+
 ### Booking form (per event)
 Open an event and click **Booking form**, next to One-on-one / Group. There you choose the questions invitees answer when they book that event. Other events keep their own forms.
 - Answer types: short answer, paragraph, email, phone number, number, checkboxes (pick many), radio buttons (pick one), dropdown, date, link/URL.

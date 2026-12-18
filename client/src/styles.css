@@ -518,3 +518,14 @@ button, input, select, textarea { font: inherit; color: inherit; }
 .phone-cc { position: relative; display: inline-flex; align-items: center; gap: 4px; flex: none; padding: 0 10px; border: 1px solid var(--border); border-radius: 8px; background: #fff; font-size: 14px; font-weight: 600; white-space: nowrap; cursor: pointer; }
 .phone-cc:focus-within { border-color: var(--blue); box-shadow: 0 0 0 3px var(--blue-soft); }
 .phone-cc select { position: absolute; inset: 0; width: 100%; opacity: 0; cursor: pointer; font-size: 14px; }
+
+/* "Confirm your email" reminder */
+.confirm-notice { display: flex; align-items: center; gap: 8px; margin-right: auto; padding: 6px 12px; border-radius: 8px; background: #fff7e6; color: #7a4b00; font-size: 13px; min-width: 0; }
+.confirm-notice svg { flex: none; }
+.confirm-notice span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.confirm-notice .link-btn { flex: none; font-weight: 600; }
+.confirm-notice.mobile-only { display: none; }
+@media (max-width: 860px) {
+  .confirm-notice.mobile-only { display: flex; margin: 0; border-radius: 0; flex-wrap: wrap; }
+  .confirm-notice.mobile-only span { white-space: normal; }
+}

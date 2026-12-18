@@ -4,6 +4,7 @@ import { api, getToken, setToken } from './api.js';
 import Layout from './components/Layout.jsx';
 import Auth from './pages/Auth.jsx';
 import { ForgotPassword, ResetPassword } from './pages/PasswordReset.jsx';
+import ConfirmEmail from './pages/ConfirmEmail.jsx';
 import Scheduling from './pages/Scheduling.jsx';
 import EventTypeEditor from './pages/EventTypeEditor.jsx';
 import Meetings from './pages/Meetings.jsx';
@@ -62,6 +63,7 @@ export default function App() {
           <Route path="/signup" element={<Auth mode="signup" />} />
           <Route path="/forgot-password" element={<ForgotPassword />} />
           <Route path="/reset-password" element={<ResetPassword />} />
+          <Route path="/confirm-email" element={<ConfirmEmail />} />
           <Route path="/app" element={<Navigate to="/app/scheduling" replace />} />
           <Route path="/app/scheduling" element={<Protected><Scheduling /></Protected>} />
           <Route path="/app/event-types/:id" element={<Protected><EventTypeEditor /></Protected>} />

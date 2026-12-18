@@ -21,7 +21,7 @@ export function platformSmtp() {
 }
 export const emailResetEnabled = () => !!platformSmtp();
 
-const siteUrl = () => (process.env.PUBLIC_URL || APP_URL()).replace(/\/+$/, '');
+export const siteUrl = () => (process.env.PUBLIC_URL || APP_URL()).replace(/\/+$/, '');
 
 /** "riya@example.com" -> "r***@example.com" */
 export const maskEmail = (e) => { const [u, d] = String(e).split('@'); return `${u.slice(0, 1)}***@${d}`; };

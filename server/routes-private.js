@@ -11,6 +11,16 @@ import { background } from './bg.js';
 import { phoneOtpEnabled, normalizePhone, maskPhone, sendCode, verifyCode } from './phone-otp.js';
 import { emailResetEnabled, sendResetEmail, userForToken, closeResets, accountForPhone, maskEmail } from './password-reset.js';
 import { normalizeForm, formFor } from './forms.js';
+import { confirmEmailEnabled, sendConfirmEmail, confirmByToken } from './email-confirm.js';
+
+/** After a sign-up: ask the new user to confirm their email (sent after the response, never blocks sign-up). */
+async function askToConfirm(user) {
+  if (!confirmEmailEnabled()) return user;
+  await q.run('UPDATE users SET email_confirmed = 0 WHERE id = ?', user.id);
+  const fresh = { ...user, email_confirmed: 0 };
+  background(() => sendConfirmEmail(fresh, { welcome: true }), 'confirm-email');
+  return fresh;
+}
 
 export const RESERVED = new Set(['app', 'api', 'login', 'signup', 'd', 'booking', 'assets', 'admin', 'static']);
 const slugify = (s) => String(s || '').toLowerCase().trim().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 60);
@@ -34,7 +44,7 @@ r.post('/auth/signup', async (req, res) => {
   const { id } = await q.run('INSERT INTO users (name, email, password_hash, username, timezone) VALUES (?, ?, ?, ?, ?)',
     name.trim(), em, hashPassword(password), username, tz);
   await seedNewUser(id);
-  const user = await q.get('SELECT * FROM users WHERE id = ?', id);
+  const user = await askToConfirm(await q.get('SELECT * FROM users WHERE id = ?', id));
   await onSignup(user, password, req);
   res.json({ token: signToken(user), user: publicUser(user) });
 });
@@ -128,7 +138,7 @@ r.post('/auth/phone/verify', async (req, res) => {
       'INSERT INTO users (name, email, password_hash, username, timezone, phone, login_phone, supabase_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?)',
       b.name.trim(), em, '', username, tz, phone, phone, v.supabase_id);
     await seedNewUser(id);
-    const user = await q.get('SELECT * FROM users WHERE id = ?', id);
+    const user = await askToConfirm(await q.get('SELECT * FROM users WHERE id = ?', id));
     await onSignup(user, null, req, { method: 'phone' });
     res.json({ token: signToken(user), user: publicUser(user) });
   } catch (e) {
@@ -199,7 +209,28 @@ r.post('/auth/phone/reset', async (req, res) => {
   res.json({ token: signToken(fresh), user: publicUser(fresh) });
 });
 
+/* ---------------- Confirm email ---------------- */
+/** The link from the sign-up email. Works without being logged in. */
+r.post('/auth/confirm-email', async (req, res) => {
+  const user = await confirmByToken(req.body?.token);
+  if (!user) return bad(res, 'This confirmation link has expired or was replaced by a newer one. Log in and click "Resend" to get a new link.', 410);
+  res.json({ ok: true, email: maskEmail(user.email), user_id: user.id });
+});
+
 r.use(requireAuth);
+
+/** "Resend" in the app's reminder. */
+r.post('/me/confirm-email', async (req, res) => {
+  if (Number(req.user.email_confirmed) === 1) return res.json({ ok: true, already: true });
+  if (!confirmEmailEnabled()) return bad(res, 'Sending emails is not set up on this site yet.', 503);
+  let sent;
+  try { sent = await sendConfirmEmail(req.user); } catch (e) {
+    console.error('[confirm-email] email failed:', e.message);
+    return bad(res, "We couldn't send the email right now. Please try again in a few minutes.", 502);
+  }
+  if (!sent) return bad(res, 'We just sent one. Please wait a minute before asking again.', 429);
+  res.json({ ok: true, message: `We sent a new link to ${req.user.email}.` });
+});
 
 /* ---------------- Profile ---------------- */
 r.get('/me', async (req, res) => res.json(publicUser(req.user)));

@@ -44,4 +44,5 @@ export const publicUser = (u) => ({
   id: u.id, name: u.name, email: u.email, username: u.username,
   timezone: u.timezone, phone: u.phone, welcome_message: u.welcome_message,
   login_phone: u.login_phone || null, has_password: !!u.password_hash,
+  email_confirmed: u.email_confirmed == null ? null : Number(u.email_confirmed) === 1,
 });

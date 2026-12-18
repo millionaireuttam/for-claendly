@@ -2,6 +2,28 @@ import { useState, useRef, useEffect, useCallback } from 'react';
 import { NavLink, useNavigate, useLocation } from 'react-router-dom';
 import { Link2, CalendarDays, Clock, Users, Workflow, Blocks, Plus, UserCircle, LogOut, MessageCircle, Mail, Menu, X, CreditCard, ExternalLink, Copy, ChevronDown } from 'lucide-react';
 import { useAuth, useToast } from '../App.jsx';
+import { api } from '../api.js';
+
+/** Reminder shown until a new user clicks the link in their sign-up email. */
+function ConfirmEmailNotice({ className }) {
+  const { user } = useAuth();
+  const toast = useToast();
+  const [busy, setBusy] = useState(false);
+  const [sent, setSent] = useState(false);
+  if (user?.email_confirmed !== false) return null;
+  const resend = async () => {
+    setBusy(true);
+    try { const r = await api('/me/confirm-email', { method: 'POST' }); setSent(true); toast(r.message || 'Link sent'); }
+    catch (e) { toast(e.message); } finally { setBusy(false); }
+  };
+  return (
+    <div className={`confirm-notice ${className || ''}`} role="status">
+      <Mail size={15} aria-hidden="true" />
+      <span>Please confirm your email: we sent a link to <b>{user.email}</b>.</span>
+      <button type="button" className="link-btn" onClick={resend} disabled={busy || sent}>{sent ? 'Sent' : busy ? 'Sending…' : 'Resend'}</button>
+    </div>
+  );
+}
 
 const NAV = [
   { to: '/app/scheduling', label: 'Scheduling', icon: Link2 },
@@ -149,7 +171,8 @@ export default function Layout({ children }) {
         </div>
       </aside>
       <main className="main">
-        <div className="topbar"><ProfileMenu /></div>
+        <div className="topbar"><ConfirmEmailNotice /><ProfileMenu /></div>
+        <ConfirmEmailNotice className="mobile-only" />
         {children}
       </main>
     </div>

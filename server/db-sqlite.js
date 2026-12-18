@@ -294,6 +294,7 @@ addColumn('bookings', 'reschedule_reason', 'TEXT');
 addColumn('event_types', 'booking_form', 'TEXT');   // JSON [{id,type,label,required,options,...}]; NULL = default form
 addColumn('bookings', 'answers', 'TEXT');           // JSON [{id,label,type,value}]
 addColumn('event_types', 'redirect_url', 'TEXT');  // optional: send invitees here after they book
+addColumn('users', 'email_confirmed', 'INTEGER'); // NULL never asked, 0 waiting for the link, 1 confirmed
 addColumn('users', 'login_phone', 'TEXT');        // verified phone (E.164) for phone sign-up / login
 db.exec('CREATE UNIQUE INDEX IF NOT EXISTS idx_users_login_phone ON users(login_phone)');
 // "Forgot password?" links (only a hash of the token is stored)
@@ -307,6 +308,17 @@ CREATE TABLE IF NOT EXISTS password_resets (
   created_at TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_resets_user ON password_resets(user_id);
+
+CREATE TABLE IF NOT EXISTS email_confirmations (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  email TEXT NOT NULL,
+  token_hash TEXT NOT NULL UNIQUE,
+  expires_at TEXT NOT NULL,
+  used_at TEXT,
+  created_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_confirmations_user ON email_confirmations(user_id);
 `);
 
 /* ---------- Triggers: Event booked / Meeting cancelled / Meeting rescheduled ----------
