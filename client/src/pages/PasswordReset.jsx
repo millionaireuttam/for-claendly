@@ -40,7 +40,7 @@ export function ForgotPassword() {
   const { user, login } = useAuth();
   const nav = useNavigate();
   const [opts, setOpts] = useState(null);            // { phone, email_reset }
-  const [method, setMethod] = useState('email');
+  const [method, setMethod] = useState(null);       // chosen once /auth/options says what's available
   const [f, setF] = useState({ email: '', phone: '', code: '', password: '', repeat: '' });
   const [mailed, setMailed] = useState('');          // message after the link was emailed
   const [sent, setSent] = useState(null);            // phone code sent: { phone, shown }
@@ -51,7 +51,7 @@ export function ForgotPassword() {
   const codeRef = useRef(null);
 
   useEffect(() => {
-    api('/auth/options').then((o) => { setOpts(o); if (!o.email_reset && o.phone) setMethod('phone'); }).catch(() => setOpts({}));
+    api('/auth/options').then((o) => { setOpts(o); setMethod(o.email_reset || !o.phone ? 'email' : 'phone'); }).catch(() => { setOpts({}); setMethod('email'); });
   }, []);
   useEffect(() => { if (wait <= 0) return; const t = setTimeout(() => setWait((w) => w - 1), 1000); return () => clearTimeout(t); }, [wait]);
   useEffect(() => { if (sent) codeRef.current?.focus(); }, [sent]);
@@ -81,12 +81,15 @@ export function ForgotPassword() {
     });
   };
 
+  if (!method) return <Card title="Forgot your password?"><p className="muted">Loading…</p></Card>;
   const both = opts?.phone && opts?.email_reset;
   const none = opts && !opts.phone && !opts.email_reset;
 
   return (
     <Card title="Forgot your password?" onSubmit={submit}
-      sub={method === 'email' ? "Enter your email and we'll send you a link to choose a new password." : "We'll text a code to your phone, then you choose a new password."}>
+      sub={method === 'email' ? "Enter your email and we'll send you a link to choose a new password."
+        : opts?.email_reset ? "We'll text a code to your phone, then you choose a new password."
+        : "We'll text a code to the phone number on your account, then you choose a new password. (Reset by email isn't set up on this site yet.)"}>
       {both && (
         <div className="auth-methods" role="tablist" aria-label="Reset with">
           <button type="button" role="tab" aria-selected={method === 'email'} className={method === 'email' ? 'on' : ''} onClick={() => setMethod('email')}><Mail size={15} /> Email</button>
