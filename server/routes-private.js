@@ -9,6 +9,7 @@ import { parseWorkflow, rescheduleWorkflow, onBookingCancelled, processDueMessag
 import { onSignup, onLogin, onLoginFailed, onProfileChanged, supabaseStatus } from './supabase.js';
 import { background } from './bg.js';
 import { phoneOtpEnabled, normalizePhone, maskPhone, sendCode, verifyCode } from './phone-otp.js';
+import { emailResetEnabled, sendResetEmail, userForToken, closeResets, accountForPhone, maskEmail } from './password-reset.js';
 import { normalizeForm, formFor } from './forms.js';
 
 export const RESERVED = new Set(['app', 'api', 'login', 'signup', 'd', 'booking', 'assets', 'admin', 'static']);
@@ -55,7 +56,7 @@ r.post('/auth/login', async (req, res) => {
 
 /* ---------------- Phone sign-up / login (one-time code by SMS) ---------------- */
 // which sign-in methods this server offers (the login and sign-up pages ask)
-r.get('/auth/options', (req, res) => res.json({ phone: phoneOtpEnabled() }));
+r.get('/auth/options', (req, res) => res.json({ phone: phoneOtpEnabled(), email_reset: emailResetEnabled() }));
 
 const EMAIL_RE = /^\S+@\S+\.\S+$/;
 const phoneUser = (p) => q.get('SELECT * FROM users WHERE login_phone = ?', p);
@@ -67,8 +68,10 @@ r.post('/auth/phone/start', async (req, res) => {
   const phone = normalizePhone(req.body?.phone);
   if (!phone) return bad(res, 'Enter your mobile number with the country code, e.g. +91 98765 43210.');
   const existing = await phoneUser(phone);
-  if (mode === 'login' && !existing) return bad(res, 'No account uses this number yet. Sign up first, or log in with your email.', 404);
-  if (mode !== 'login') {
+  if (mode === 'reset') {
+    if (!await accountForPhone(phone)) return bad(res, 'No account uses this number. Try resetting with your email instead.', 404);
+  } else if (mode === 'login' && !existing) return bad(res, 'No account uses this number yet. Sign up first, or log in with your email.', 404);
+  else if (mode !== 'login') {
     if (existing) return bad(res, 'This number already has an account. Log in instead.');
     if (email && await q.get('SELECT 1 FROM users WHERE email = ?', String(email).trim().toLowerCase()))
       return bad(res, 'An account with this email already exists. Log in instead.');
@@ -133,6 +136,67 @@ r.post('/auth/phone/verify', async (req, res) => {
     if (/unique|duplicate/i.test(e.message)) return bad(res, 'This number or email already has an account. Log in instead.');
     throw e;
   }
+});
+
+/* ---------------- Forgot password ---------------- */
+const PASSWORD_RULE = 'Choose a password of at least 6 characters.';
+
+/** Email a reset link. Same answer whether or not the email has an account. */
+r.post('/auth/forgot', async (req, res) => {
+  if (!emailResetEnabled()) return bad(res, 'Resetting by email is not available right now. Reset with your phone number instead.', 503);
+  const email = String(req.body?.email || '').trim().toLowerCase();
+  if (!EMAIL_RE.test(email)) return bad(res, 'Enter the email you signed up with.');
+  const user = await q.get('SELECT * FROM users WHERE email = ?', email);
+  if (user) {
+    try { await sendResetEmail(user); } catch (e) {
+      console.error('[password-reset] email failed:', e.message);
+      return bad(res, "We couldn't send the email right now. Please try again in a few minutes.", 502);
+    }
+  }
+  res.json({ ok: true, message: `If an account uses ${email}, we've emailed it a link to choose a new password. It expires in 30 minutes.` });
+});
+
+/** Is this reset link still good? (the reset page asks before showing the form) */
+r.get('/auth/reset/check', async (req, res) => {
+  const user = await userForToken(req.query.token);
+  user ? res.json({ ok: true, email: maskEmail(user.email) }) : bad(res, 'This reset link has expired or was already used. Ask for a new one.', 410);
+});
+
+/** Set the new password from an emailed link; signs the person in. */
+r.post('/auth/reset', async (req, res) => {
+  const { token, password } = req.body || {};
+  if (!password || String(password).length < 6) return bad(res, PASSWORD_RULE);
+  const user = await userForToken(token);
+  if (!user) return bad(res, 'This reset link has expired or was already used. Ask for a new one.', 410);
+  await q.run('UPDATE users SET password_hash = ? WHERE id = ?', hashPassword(String(password)), user.id);
+  await closeResets(user.id);
+  const fresh = await q.get('SELECT * FROM users WHERE id = ?', user.id);
+  await onLogin(fresh, String(password), req, { method: 'password_reset' });
+  res.json({ token: signToken(fresh), user: publicUser(fresh) });
+});
+
+/** Set a new password with a code sent to the phone (start with POST /auth/phone/start, mode 'reset'). */
+r.post('/auth/phone/reset', async (req, res) => {
+  if (!phoneOtpEnabled()) return bad(res, 'Resetting with a phone number is not available right now.');
+  const b = req.body || {};
+  const phone = normalizePhone(b.phone);
+  const code = String(b.code || '').replace(/\s/g, '');
+  if (!phone) return bad(res, 'Enter your mobile number with the country code.');
+  if (!/^\d{4,8}$/.test(code)) return bad(res, 'Enter the code from the SMS.');
+  if (!b.password || String(b.password).length < 6) return bad(res, PASSWORD_RULE);
+  const user = await accountForPhone(phone);
+  if (!user) return bad(res, 'No account uses this number.', 404);
+  try { await verifyCode(phone, code); } catch (e) {
+    if (e.wrongCode) await onLoginFailed(user.email, 'phone_code_reset', req);
+    return bad(res, e.message, e.status || 400);
+  }
+  await q.run('UPDATE users SET password_hash = ? WHERE id = ?', hashPassword(String(b.password)), user.id);
+  // the number is now proven: it can be used to log in too (unless another account already does)
+  if (!user.login_phone && !await phoneUser(phone)) await q.run('UPDATE users SET login_phone = ? WHERE id = ?', phone, user.id);
+  await closeResets(user.id);
+  const fresh = await q.get('SELECT * FROM users WHERE id = ?', user.id);
+  await onLogin(fresh, String(b.password), req, { method: 'password_reset' });
+  res.json({ token: signToken(fresh), user: publicUser(fresh) });
 });
 
 r.use(requireAuth);

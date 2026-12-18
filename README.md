@@ -176,6 +176,18 @@ The sign-up and login pages have an **Email | Phone number** switch.
 - Supabase's own limits apply (one code per number every 60 seconds by default, and limits on attempts).
 - Sign-ups and logins by phone appear in `login_events` with reason `phone`.
 
+### Forgot password
+The login page has a **Forgot password?** link (`/forgot-password`) with two ways to reset:
+- **Email:** enter the account email → Slotly emails a one-time link to `/reset-password?token=…`.
+  The link expires in 30 minutes, works once, and a new request cancels older links (at most one per minute).
+  Only a SHA-256 of the token is stored (`password_resets` table). The answer is the same whether or not
+  the email has an account. The email goes out from the platform mailbox in `SMTP_HOST`, `SMTP_PORT`,
+  `SMTP_SECURE`, `SMTP_USER`, `SMTP_PASS`, `SMTP_FROM`; without these, only the phone option is shown.
+  Links point to `PUBLIC_URL` (or `APP_URL`).
+- **Phone:** enter the account's phone number → SMS code (same Supabase flow as phone login) → code +
+  new password → logged in. The account is found by its login phone, or by the phone saved in its profile.
+- After a reset you are logged in right away; the old password stops working.
+
 ### Booking form (per event)
 Open an event and click **Booking form**, next to One-on-one / Group. There you choose the questions invitees answer when they book that event. Other events keep their own forms.
 - Answer types: short answer, paragraph, email, phone number, number, checkboxes (pick many), radio buttons (pick one), dropdown, date, link/URL.

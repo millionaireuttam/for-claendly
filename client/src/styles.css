@@ -504,3 +504,10 @@ button, input, select, textarea { font: inherit; color: inherit; }
 .otp-actions { display: flex; justify-content: space-between; margin-top: 12px; }
 .link-btn { display: inline-flex; align-items: center; gap: 4px; border: none; background: none; padding: 0; font: inherit; font-size: 13px; color: var(--blue); cursor: pointer; }
 .link-btn:disabled { color: var(--muted); cursor: default; }
+
+/* Forgot / reset password */
+.label-row { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; }
+.label-row .small { font-size: 13px; }
+.reset-sent { text-align: center; padding: 6px 0 2px; }
+.reset-sent svg { color: var(--blue); }
+.reset-sent p { margin: 10px 0; line-height: 1.5; }

@@ -94,7 +94,8 @@ export default function Auth({ mode }) {
           <>
             {signup && <div className="field"><label className="label">Full name</label><input className="input" value={f.name} onChange={set('name')} autoComplete="name" required /></div>}
             <div className="field"><label className="label">Email</label><input className="input" type="email" value={f.email} onChange={set('email')} autoComplete="email" required /></div>
-            <div className="field"><label className="label">Password</label>
+            <div className="field"><div className="label-row"><label className="label">Password</label>
+                {!signup && <Link to="/forgot-password" className="small">Forgot password?</Link>}</div>
               <input className="input" type="password" value={f.password} onChange={set('password')} minLength={6} autoComplete={signup ? 'new-password' : 'current-password'} required /></div>
             <button className="btn btn-primary" style={wide} disabled={busy}>{busy ? 'Please wait…' : signup ? 'Sign up' : 'Log in'}</button>
           </>

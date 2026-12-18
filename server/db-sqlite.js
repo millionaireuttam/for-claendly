@@ -296,6 +296,18 @@ addColumn('bookings', 'answers', 'TEXT');           // JSON [{id,label,type,valu
 addColumn('event_types', 'redirect_url', 'TEXT');  // optional: send invitees here after they book
 addColumn('users', 'login_phone', 'TEXT');        // verified phone (E.164) for phone sign-up / login
 db.exec('CREATE UNIQUE INDEX IF NOT EXISTS idx_users_login_phone ON users(login_phone)');
+// "Forgot password?" links (only a hash of the token is stored)
+db.exec(`
+CREATE TABLE IF NOT EXISTS password_resets (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  token_hash TEXT NOT NULL UNIQUE,
+  expires_at TEXT NOT NULL,
+  used_at TEXT,
+  created_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_resets_user ON password_resets(user_id);
+`);
 
 /* ---------- Triggers: Event booked / Meeting cancelled / Meeting rescheduled ----------
  * Each trigger now says which event types it is for ({all_events, event_type_ids}).
