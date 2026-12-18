@@ -511,3 +511,10 @@ button, input, select, textarea { font: inherit; color: inherit; }
 .reset-sent { text-align: center; padding: 6px 0 2px; }
 .reset-sent svg { color: var(--blue); }
 .reset-sent p { margin: 10px 0; line-height: 1.5; }
+
+/* Phone number with country code */
+.phone-input { display: flex; gap: 8px; }
+.phone-input > .input { flex: 1; min-width: 0; }
+.phone-cc { position: relative; display: inline-flex; align-items: center; gap: 4px; flex: none; padding: 0 10px; border: 1px solid var(--border); border-radius: 8px; background: #fff; font-size: 14px; font-weight: 600; white-space: nowrap; cursor: pointer; }
+.phone-cc:focus-within { border-color: var(--blue); box-shadow: 0 0 0 3px var(--blue-soft); }
+.phone-cc select { position: absolute; inset: 0; width: 100%; opacity: 0; cursor: pointer; font-size: 14px; }

@@ -3,6 +3,7 @@ import { Link, useNavigate, useSearchParams, Navigate } from 'react-router-dom';
 import { Mail, Smartphone, ArrowLeft, MailCheck } from 'lucide-react';
 import { api } from '../api.js';
 import { useAuth } from '../App.jsx';
+import PhoneInput from '../components/PhoneInput.jsx';
 
 const RESEND_AFTER = 60;
 const wide = { width: '100%', justifyContent: 'center', padding: 12 };
@@ -114,8 +115,8 @@ export function ForgotPassword() {
       ) : !sent ? (
         <>
           <div className="field"><label className="label">Mobile number</label>
-            <input className="input" type="tel" inputMode="tel" value={f.phone} onChange={set('phone')} placeholder="+91 98765 43210" autoComplete="tel" required />
-            <div className="hint">The number on your account, with the country code.</div></div>
+            <PhoneInput value={f.phone} onChange={(phone) => setF({ ...f, phone })} />
+            <div className="hint">The number on your account. Pick your country if it isn't India.</div></div>
           <button className="btn btn-primary" style={wide} disabled={busy}>{busy ? 'Sending code…' : 'Send code'}</button>
         </>
       ) : (

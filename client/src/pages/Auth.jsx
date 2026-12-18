@@ -3,6 +3,7 @@ import { Link, useNavigate, useLocation, Navigate } from 'react-router-dom';
 import { Mail, Smartphone, ArrowLeft } from 'lucide-react';
 import { api, browserTz } from '../api.js';
 import { useAuth } from '../App.jsx';
+import PhoneInput from '../components/PhoneInput.jsx';
 
 const RESEND_AFTER = 60; // seconds before another code can be asked for
 
@@ -110,8 +111,8 @@ export default function Auth({ mode }) {
               </>
             )}
             <div className="field"><label className="label">Mobile number</label>
-              <input className="input" type="tel" inputMode="tel" value={f.phone} onChange={set('phone')} placeholder="+91 98765 43210" autoComplete="tel" required />
-              <div className="hint">Include the country code. We'll text you a code to {signup ? 'verify it' : 'log in'}.</div></div>
+              <PhoneInput value={f.phone} onChange={(phone) => setF({ ...f, phone })} />
+              <div className="hint">Pick your country if it isn't India. We'll text you a code to {signup ? 'verify it' : 'log in'}.</div></div>
             <button className="btn btn-primary" style={wide} disabled={busy}>{busy ? 'Sending code…' : 'Send code'}</button>
           </>
         ) : (
