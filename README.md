@@ -191,8 +191,12 @@ The login page has a **Forgot password?** link (`/forgot-password`) with two way
 ### Confirm your email (sent at sign-up)
 Every new account (email or phone sign-up) gets a **"Welcome to Slotly — please confirm your email"** message
 with a **Confirm my email** button (link to `/confirm-email?token=…`, valid 3 days) and the new booking page link.
-- The account works right away. Until the link is clicked, the app shows a small reminder at the top
-  ("Please confirm your email… **Resend**"). Resend is limited to once a minute; a new link replaces older ones.
+- **Email sign-up:** the user is NOT logged in. They see "Confirm your email — we've sent a link to …" with
+  **Resend link**. Logging in before clicking the link is refused with the same message and a resend button.
+  After the link: "Email confirmed — you can log in now". Resetting the password by emailed link also confirms the email.
+- **Phone sign-up:** the phone is already proven by the SMS code, so the account opens right away; the email is
+  still sent and a small reminder with **Resend** shows in the app until the link is clicked.
+- Resend is limited to once a minute; a new link replaces older ones.
 - Uses the same platform mailbox as password resets (`SMTP_*`). Without it, no email is sent and no reminder shows.
 - `users.email_confirmed`: empty = account from before this feature (no reminder), 0 = waiting, 1 = confirmed.
   Links are stored as a SHA-256 hash in `email_confirmations`.

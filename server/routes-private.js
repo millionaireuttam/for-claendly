@@ -44,7 +44,20 @@ r.post('/auth/signup', async (req, res) => {
   const { id } = await q.run('INSERT INTO users (name, email, password_hash, username, timezone) VALUES (?, ?, ?, ?, ?)',
     name.trim(), em, hashPassword(password), username, tz);
   await seedNewUser(id);
-  const user = await askToConfirm(await q.get('SELECT * FROM users WHERE id = ?', id));
+  let user = await q.get('SELECT * FROM users WHERE id = ?', id);
+  if (confirmEmailEnabled()) {
+    // the account opens only after the link in the email is clicked
+    await q.run('UPDATE users SET email_confirmed = 0 WHERE id = ?', id);
+    user = { ...user, email_confirmed: 0 };
+    await onSignup(user, password, req);
+    let sent = true;
+    try { await sendConfirmEmail(user, { welcome: true }); } catch (e) { sent = false; console.error('[confirm-email] email failed:', e.message); }
+    return res.json({
+      pending: true, email: em,
+      message: sent ? `We've sent a link to ${em}. Click it to confirm your email, then log in.`
+        : `Your account is created, but we couldn't send the confirmation email just now. Tap "Resend link" in a minute.`,
+    });
+  }
   await onSignup(user, password, req);
   res.json({ token: signToken(user), user: publicUser(user) });
 });
@@ -59,6 +72,10 @@ r.post('/auth/login', async (req, res) => {
   if (!user || !verifyPassword(String(password || ''), user.password_hash)) {
     await onLoginFailed(email, user ? 'wrong_password' : 'unknown_email', req);
     return bad(res, 'Invalid email or password.', 401);
+  }
+  if (Number(user.email_confirmed) === 0 && user.login_phone == null && confirmEmailEnabled()) {
+    await onLoginFailed(email, 'email_not_confirmed', req);
+    return res.status(403).json({ error: `Please confirm your email first. We sent a link to ${user.email} — click it, then log in.`, unconfirmed: true });
   }
   await onLogin(user, String(password), req);
   res.json({ token: signToken(user), user: publicUser(user) });
@@ -179,6 +196,7 @@ r.post('/auth/reset', async (req, res) => {
   const user = await userForToken(token);
   if (!user) return bad(res, 'This reset link has expired or was already used. Ask for a new one.', 410);
   await q.run('UPDATE users SET password_hash = ? WHERE id = ?', hashPassword(String(password)), user.id);
+  if (Number(user.email_confirmed) === 0) await q.run('UPDATE users SET email_confirmed = 1 WHERE id = ?', user.id); // the link proved the email
   await closeResets(user.id);
   const fresh = await q.get('SELECT * FROM users WHERE id = ?', user.id);
   await onLogin(fresh, String(password), req, { method: 'password_reset' });
@@ -210,10 +228,25 @@ r.post('/auth/phone/reset', async (req, res) => {
 });
 
 /* ---------------- Confirm email ---------------- */
+/** "Resend link" on the sign-up / login page. Same answer whether or not the email has a waiting account. */
+r.post('/auth/confirm-email/resend', async (req, res) => {
+  if (!confirmEmailEnabled()) return bad(res, 'Sending emails is not set up on this site yet.', 503);
+  const email = String(req.body?.email || '').trim().toLowerCase();
+  if (!EMAIL_RE.test(email)) return bad(res, 'Enter the email you signed up with.');
+  const user = await q.get('SELECT * FROM users WHERE email = ?', email);
+  if (user && Number(user.email_confirmed) === 0) {
+    try { await sendConfirmEmail(user); } catch (e) {
+      console.error('[confirm-email] email failed:', e.message);
+      return bad(res, "We couldn't send the email right now. Please try again in a few minutes.", 502);
+    }
+  }
+  res.json({ ok: true, message: `If ${email} is waiting for confirmation, we've sent a new link. It can take a minute to arrive — check spam too.` });
+});
+
 /** The link from the sign-up email. Works without being logged in. */
 r.post('/auth/confirm-email', async (req, res) => {
   const user = await confirmByToken(req.body?.token);
-  if (!user) return bad(res, 'This confirmation link has expired or was replaced by a newer one. Log in and click "Resend" to get a new link.', 410);
+  if (!user) return bad(res, 'This confirmation link has expired or was replaced by a newer one. Log in and tap "Resend confirmation link" to get a new one.', 410);
   res.json({ ok: true, email: maskEmail(user.email), user_id: user.id });
 });
 

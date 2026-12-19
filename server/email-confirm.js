@@ -31,7 +31,7 @@ export async function sendConfirmEmail(user, { welcome = false } = {}) {
   const link = `${site}/confirm-email?token=${token}`;
   const first = String(user.name || '').split(' ')[0] || 'there';
   const intro = welcome
-    ? `Welcome to Slotly! Your account is ready. Please confirm that ${user.email} is your email address, so booking notifications and password resets reach you.`
+    ? `Welcome to Slotly! To finish creating your account, please confirm that ${user.email} is your email address. Then you can log in.`
     : `Please confirm that ${user.email} is the email address for your Slotly account.`;
   const text = `Hi ${first},\n\n${intro}\n\nConfirm your email:\n${link}\n\n`
     + `This link expires in ${LINK_HOURS / 24} days.\n`

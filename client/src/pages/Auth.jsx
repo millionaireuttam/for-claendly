@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import { Link, useNavigate, useLocation, Navigate } from 'react-router-dom';
-import { Mail, Smartphone, ArrowLeft } from 'lucide-react';
+import { Mail, Smartphone, ArrowLeft, MailCheck } from 'lucide-react';
 import { api, browserTz } from '../api.js';
 import { useAuth } from '../App.jsx';
 import PhoneInput from '../components/PhoneInput.jsx';
@@ -20,6 +20,9 @@ export default function Auth({ mode }) {
   const [err, setErr] = useState('');
   const [info, setInfo] = useState('');
   const [busy, setBusy] = useState(false);
+  const [pending, setPending] = useState(null);        // { email, message } after an email sign-up: "check your email"
+  const [unconfirmed, setUnconfirmed] = useState('');  // login refused until this email is confirmed
+  const [linkWait, setLinkWait] = useState(0);         // seconds until "Resend link" works
   const codeRef = useRef(null);
 
   useEffect(() => { api('/auth/options').then((o) => setPhoneOn(!!o.phone)).catch(() => {}); }, []);
@@ -29,8 +32,13 @@ export default function Auth({ mode }) {
     return () => clearTimeout(t);
   }, [wait]);
   useEffect(() => { if (sent) codeRef.current?.focus(); }, [sent]);
+  useEffect(() => {
+    if (linkWait <= 0) return;
+    const t = setTimeout(() => setLinkWait((w) => w - 1), 1000);
+    return () => clearTimeout(t);
+  }, [linkWait]);
   // switching between Email and Phone (or Log in / Sign up) starts fresh
-  useEffect(() => { setErr(''); setInfo(''); setSent(null); setF((x) => ({ ...x, code: '' })); }, [method, mode]);
+  useEffect(() => { setErr(''); setInfo(''); setSent(null); setPending(null); setUnconfirmed(''); setF((x) => ({ ...x, code: '' })); }, [method, mode]);
 
   if (user) return <Navigate to="/app/scheduling" replace />;
 
@@ -42,11 +50,25 @@ export default function Auth({ mode }) {
 
   const submitEmail = (e) => {
     e.preventDefault();
+    setUnconfirmed('');
     run(async () => {
       const body = signup ? { name: f.name, email: f.email, password: f.password, timezone: browserTz() } : { email: f.email, password: f.password };
-      done(await api(`/auth/${mode}`, { method: 'POST', body }));
+      try {
+        const r = await api(`/auth/${mode}`, { method: 'POST', body });
+        if (r.pending) { setPending(r); setLinkWait(RESEND_AFTER); return; }   // account made, waiting for the email link
+        done(r);
+      } catch (e2) {
+        if (e2.data?.unconfirmed) setUnconfirmed(f.email.trim());
+        throw e2;
+      }
     });
   };
+
+  const resendLink = (email) => run(async () => {
+    const r = await api('/auth/confirm-email/resend', { method: 'POST', body: { email } });
+    setLinkWait(RESEND_AFTER);
+    setInfo(r.message);
+  });
 
   const sendCode = () => run(async () => {
     const r = await api('/auth/phone/start', { method: 'POST', body: { mode, phone: f.phone, email: signup ? f.email : undefined } });
@@ -68,6 +90,26 @@ export default function Auth({ mode }) {
   const set = (k) => (e) => setF({ ...f, [k]: e.target.value });
   const wide = { width: '100%', justifyContent: 'center', padding: 12 };
 
+  if (pending) {
+    return (
+      <div className="auth-wrap">
+        <div className="auth-card" style={{ textAlign: 'center' }}>
+          <div className="brand" style={{ padding: 0, justifyContent: 'center' }}><div className="brand-logo" /> Slotly</div>
+          <MailCheck size={40} style={{ color: 'var(--blue)', marginTop: 8 }} />
+          <h1>Confirm your email</h1>
+          <p style={{ lineHeight: 1.5 }}>{pending.message}</p>
+          <p className="muted small">The link works for 3 days. No email? Check your spam folder.</p>
+          {err && <div className="error-box" style={{ textAlign: 'left' }}>{err}</div>}
+          {info && !err && <div className="info-box" style={{ textAlign: 'left' }}>{info}</div>}
+          <button type="button" className="btn" style={wide} disabled={busy || linkWait > 0} onClick={() => resendLink(pending.email)}>
+            {linkWait > 0 ? `Resend link in ${linkWait}s` : 'Resend link'}
+          </button>
+          <p className="muted" style={{ marginTop: 18 }}>Already confirmed? <Link to="/login">Log in</Link></p>
+        </div>
+      </div>
+    );
+  }
+
   return (
     <div className="auth-wrap">
       <form className="auth-card" onSubmit={method === 'phone' ? submitPhone : submitEmail}>
@@ -88,7 +130,14 @@ export default function Auth({ mode }) {
           </div>
         )}
 
-        {err && <div className="error-box">{err}</div>}
+        {err && <div className="error-box">{err}
+          {unconfirmed && (
+            <div style={{ marginTop: 6 }}>
+              <button type="button" className="link-btn" disabled={busy || linkWait > 0} onClick={() => resendLink(unconfirmed)}>
+                {linkWait > 0 ? `Resend link in ${linkWait}s` : 'Resend confirmation link'}
+              </button>
+            </div>
+          )}</div>}
         {info && !err && <div className="info-box">{info}</div>}
 
         {method === 'email' ? (

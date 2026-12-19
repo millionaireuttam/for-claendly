@@ -37,7 +37,7 @@ export default function ConfirmEmail() {
           <>
             <MailCheck size={40} style={{ color: 'var(--blue)', marginTop: 8 }} />
             <h1>Email confirmed</h1>
-            <p className="muted" style={{ marginTop: 0, marginBottom: 18 }}>Thanks! {state.email} is confirmed for your Slotly account.</p>
+            <p className="muted" style={{ marginTop: 0, marginBottom: 18 }}>Thanks! {state.email} is confirmed.{user ? '' : ' You can log in now.'}</p>
             <Link to={next} className="btn btn-primary" style={wide}>{user ? 'Go to Slotly' : 'Log in'}</Link>
           </>
         ) : (
